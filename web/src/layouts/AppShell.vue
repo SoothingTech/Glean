@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/api/http'
 import logoGlean from '@/assets/logo-glean.png'
@@ -9,13 +9,10 @@ const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 
-const navItems = [
-  { name: 'consent', label: '授权级别' },
-  { name: 'devices', label: '设备' },
-  { name: 'audit', label: '操作记录' },
-]
-
-const levelText = computed(() => (auth.level ? auth.level : '—'))
+const primaryNav = [
+  { name: 'ingest', label: '信息采集' },
+  { name: 'consent', label: '权限控制' },
+] as const
 
 onMounted(async () => {
   try {
@@ -34,33 +31,96 @@ async function signOut() {
 <template>
   <div class="shell">
     <aside class="shell__side">
-      <img class="shell__brand" :src="logoGlean" alt="拾零 Glean" />
-      <nav class="nav">
+      <RouterLink to="/ingest" class="shell__brand-wrap" aria-label="拾零 Glean">
+        <img class="shell__brand" :src="logoGlean" alt="拾零 Glean" />
+      </RouterLink>
+
+      <nav class="nav" aria-label="主导航">
         <RouterLink
-          v-for="item in navItems"
+          v-for="item in primaryNav"
           :key="item.name"
           :to="{ name: item.name }"
           class="nav__item"
           :class="{ 'is-active': route.name === item.name }"
         >
-          {{ item.label }}
+          <svg
+            v-if="item.name === 'ingest'"
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="3" />
+            <path d="M3 13h5l2 3h4l2-3h5" />
+          </svg>
+          <svg
+            v-else
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
+            <path d="M9.5 12l2 2 3.5-3.5" />
+          </svg>
+          <span>{{ item.label }}</span>
         </RouterLink>
       </nav>
-      <div class="shell__side-foot">账号与授权</div>
+
+      <div class="shell__side-bottom">
+        <RouterLink
+          :to="{ name: 'devices' }"
+          class="nav__item"
+          :class="{ 'is-active': route.name === 'devices' }"
+        >
+          <svg
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" />
+          </svg>
+          <span>设备管理</span>
+        </RouterLink>
+
+        <button type="button" class="nav__item nav__item--danger" @click="signOut">
+          <svg
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+            <polyline points="16 17 21 12 16 7" />
+            <line x1="21" y1="12" x2="9" y2="12" />
+          </svg>
+          <span>退出登录</span>
+        </button>
+      </div>
     </aside>
 
-    <div class="shell__main">
-      <header class="shell__topbar">
-        <div class="shell__who">
-          <span class="chip chip--pine">授权 {{ levelText }}</span>
-          <span v-if="auth.me">设备 {{ auth.me.deviceId }}</span>
-        </div>
-        <el-button link type="primary" @click="signOut">退出登录</el-button>
-      </header>
-
-      <main class="shell__content">
+    <main class="shell__main">
+      <div class="shell__content">
         <RouterView />
-      </main>
-    </div>
+      </div>
+    </main>
   </div>
 </template>

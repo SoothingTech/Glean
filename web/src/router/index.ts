@@ -15,7 +15,12 @@ const router = createRouter({
       path: '/',
       component: () => import('@/layouts/AppShell.vue'),
       children: [
-        { path: '', redirect: '/consent' },
+        { path: '', redirect: '/ingest' },
+        {
+          path: 'ingest',
+          name: 'ingest',
+          component: () => import('@/views/IngestView.vue'),
+        },
         {
           path: 'consent',
           name: 'consent',
@@ -26,14 +31,10 @@ const router = createRouter({
           name: 'devices',
           component: () => import('@/views/DevicesView.vue'),
         },
-        {
-          path: 'audit',
-          name: 'audit',
-          component: () => import('@/views/AuditView.vue'),
-        },
+        { path: 'audit', redirect: '/ingest' },
       ],
     },
-    { path: '/:pathMatch(.*)*', redirect: '/consent' },
+    { path: '/:pathMatch(.*)*', redirect: '/ingest' },
   ],
 })
 
@@ -43,7 +44,7 @@ router.beforeEach((to) => {
     return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
   if (to.name === 'login' && auth.signedIn) {
-    return { path: '/consent' }
+    return { path: '/ingest' }
   }
   return true
 })

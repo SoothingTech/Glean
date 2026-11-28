@@ -1,0 +1,301 @@
+package com.soothingtech.glean.ingest.api;
+
+import com.soothingtech.glean.account.token.AuthPrincipal;
+import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.ingest.api.dto.AsrTranscribeResult;
+import com.soothingtech.glean.ingest.api.dto.BatchIngestResult;
+import com.soothingtech.glean.ingest.api.dto.FragmentPageView;
+import com.soothingtech.glean.ingest.api.dto.GenericDispatchRequest;
+import com.soothingtech.glean.ingest.api.dto.IngestStatsView;
+import com.soothingtech.glean.ingest.api.dto.LexiconItemView;
+import com.soothingtech.glean.ingest.api.dto.ManualIngestRequest;
+import com.soothingtech.glean.ingest.api.dto.ManualIngestResult;
+import com.soothingtech.glean.ingest.api.dto.NotificationBatchRequest;
+import com.soothingtech.glean.ingest.api.dto.PrefilterPreviewRequest;
+import com.soothingtech.glean.ingest.api.dto.QqOneBotEventRequest;
+import com.soothingtech.glean.ingest.api.dto.RetryItemView;
+import com.soothingtech.glean.ingest.api.dto.SourceStatusView;
+import com.soothingtech.glean.ingest.api.dto.UpdateSourceStatusRequest;
+import com.soothingtech.glean.ingest.api.dto.WeChatILinkEventRequest;
+import com.soothingtech.glean.ingest.app.IngestApplicationService;
+import com.soothingtech.glean.ingest.domain.SourceType;
+import com.soothingtech.glean.ingest.facade.IngestResult;
+import com.soothingtech.glean.ingest.facade.MessageFragment;
+import com.soothingtech.glean.ingest.ocr.ScreenshotBatchOcrResponse;
+import com.soothingtech.glean.ingest.pipeline.RulePrefilter;
+import com.soothingtech.glean.ingest.storage.AttachmentService;
+import jakarta.validation.Valid;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.nio.charset.StandardCharsets;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * 采集接入 REST 控制器（5.7.3.3）：
+ * /manual、/notification、/bot/qq、/bot/wechat、/sources，及溯源查询与加密附件访问。
+ */
+@RestController
+@RequestMapping("/api/v1/ingest")
+public class IngestController {
+
+    private final IngestApplicationService service;
+
+    public IngestController(IngestApplicationService service) {
+        this.service = service;
+    }
+
+    /** 上传图片后立即识别内容并归属合并（对话内容、发言者、群聊/私聊与名称），最多 5 张，每张 ≤ 10 MB */
+    @PostMapping(value = "/ocr/analyze", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<ScreenshotBatchOcrResponse> analyzeScreenshots(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestPart(value = "files", required = false) List<MultipartFile> files,
+            @RequestPart(value = "file", required = false) MultipartFile singleFile) {
+        List<MultipartFile> all = collectFiles(files, singleFile);
+        return ApiResponse.ok(service.analyzeScreenshots(principal.userId(), all));
+    }
+
+    /** 上传 MP3/WAV/M4A 录音并由本地 SenseVoice 服务转写为文本（≤ 10 MB，L1 可用） */
+    @PostMapping(value = "/asr/transcribe", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<AsrTranscribeResult> transcribeAudio(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestPart(value = "file", required = false) MultipartFile file) {
+        return ApiResponse.ok(service.transcribeAudio(principal.userId(), file));
+    }
+
+    /** 手动投递（JSON：文本 / 语音转写文本；保留历史 FORWARD 字段值兼容） */
+    @PostMapping(value = "/manual", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ApiResponse<ManualIngestResult> manualJson(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody ManualIngestRequest request) {
+        String key = resolveKey(idempotencyKey, request.clientRequestId());
+        return ApiResponse.ok(service.submitManual(
+                principal.userId(),
+                request.text(),
+                request.channel(),
+                null,
+                request.conversationId(),
+                request.senderId(),
+                request.capturedAt(),
+                List.of(),
+                false,
+                null,
+                key));
+    }
+
+    /** 手动投递（multipart：支持 1–5 张截图自动 OCR 识别，并在 L1 下默认加密留存原始图片） */
+    @PostMapping(value = "/manual", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<ManualIngestResult> manualMultipart(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestParam(value = "text", required = false) String text,
+            @RequestParam(value = "channel", required = false, defaultValue = "OCR") String channel,
+            @RequestParam(value = "chatType", required = false) String chatType,
+            @RequestParam(value = "conversationId", required = false) String conversationId,
+            @RequestParam(value = "senderId", required = false) String senderId,
+            @RequestParam(value = "capturedAt", required = false) OffsetDateTime capturedAt,
+            @RequestParam(value = "saveAttachment", required = false, defaultValue = "false") boolean saveAttachment,
+            @RequestParam(value = "ocrOverrides", required = false) String ocrOverrides,
+            @RequestParam(value = "clientRequestId", required = false) String clientRequestId,
+            @RequestPart(value = "files", required = false) List<MultipartFile> files,
+            @RequestPart(value = "file", required = false) MultipartFile file) {
+        String key = resolveKey(idempotencyKey, clientRequestId);
+        List<MultipartFile> all = collectFiles(files, file);
+        return ApiResponse.ok(service.submitManual(
+                principal.userId(),
+                text,
+                channel,
+                chatType,
+                conversationId,
+                senderId,
+                capturedAt,
+                all,
+                saveAttachment,
+                ocrOverrides,
+                key));
+    }
+
+    private static List<MultipartFile> collectFiles(List<MultipartFile> files, MultipartFile single) {
+        List<MultipartFile> all = new ArrayList<>();
+        if (files != null) {
+            all.addAll(files);
+        }
+        if (single != null && !single.isEmpty()) {
+            all.add(single);
+        }
+        return all;
+    }
+
+    /** 端侧通知批量上报（≤50 条/批，需 L3 授权） */
+    @PostMapping("/notification")
+    public ApiResponse<BatchIngestResult> notificationBatch(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody NotificationBatchRequest request) {
+        return ApiResponse.ok(service.submitNotificationBatch(principal.userId(), request, idempotencyKey));
+    }
+
+    /** QQ OneBot 11 HTTP 回调入口（需 L2 授权） */
+    @PostMapping("/bot/qq")
+    public ApiResponse<IngestResult> qqOneBot(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody QqOneBotEventRequest request) {
+        return ApiResponse.ok(service.submitQqOneBot(principal.userId(), request));
+    }
+
+    /** 微信 iLink / ClawBot 回调入口（需 L2 授权） */
+    @PostMapping("/bot/wechat")
+    public ApiResponse<IngestResult> weChatILink(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody WeChatILinkEventRequest request) {
+        return ApiResponse.ok(service.submitWeChatILink(principal.userId(), request));
+    }
+
+    /** 通用消息源分发入口（用于未知来源返回 E1001 校验与 SPI 扩展） */
+    @PostMapping("/dispatch")
+    public ApiResponse<IngestResult> dispatch(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody GenericDispatchRequest request) {
+        String key = resolveKey(idempotencyKey, request.clientRequestId());
+        return ApiResponse.ok(service.dispatchGeneric(
+                principal.userId(),
+                request.sourceType(),
+                request.channel(),
+                request.externalMsgId(),
+                request.conversationId(),
+                request.senderId(),
+                request.text(),
+                request.capturedAt(),
+                request.attributes(),
+                key));
+    }
+
+    /** 适配器在线状态（5.7.3.3 新增） */
+    @GetMapping("/sources")
+    public ApiResponse<List<SourceStatusView>> sources(@AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(service.listSources(principal.userId()));
+    }
+
+    /** 切换/上报适配器在线状态（支持断开机器人后返回 E1004 验证） */
+    @PutMapping("/sources/{sourceId}/status")
+    public ApiResponse<SourceStatusView> updateSourceStatus(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("sourceId") String sourceId,
+            @RequestBody UpdateSourceStatusRequest request) {
+        SourceType parsed = SourceType.fromRaw(sourceId);
+        return ApiResponse.ok(service.updateSourceStatus(
+                principal.userId(), parsed, request.online(), request.note()));
+    }
+
+    /** 已采集消息片段列表（游标分页） */
+    @GetMapping("/fragments")
+    public ApiResponse<FragmentPageView> fragments(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestParam(value = "sourceId", required = false) String sourceId,
+            @RequestParam(value = "prefiltered", required = false) Boolean prefiltered,
+            @RequestParam(value = "cursor", required = false) String cursor,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        SourceType parsedSource = (sourceId == null || sourceId.isBlank()) ? null : SourceType.fromRaw(sourceId);
+        return ApiResponse.ok(service.listFragments(principal.userId(), parsedSource, prefiltered, cursor, limit));
+    }
+
+    @GetMapping("/fragments/{id}")
+    public ApiResponse<MessageFragment> fragmentDetail(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id) {
+        return ApiResponse.ok(service.getFragment(principal.userId(), id));
+    }
+
+    /** 删除消息片段（级联删除加密附件，5.6.3 / 5.12.4） */
+    @DeleteMapping("/fragments/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteFragment(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id) {
+        service.deleteFragment(principal.userId(), id);
+    }
+
+    /** 下载解密后的附件（仅本人可访问；多图片段可通过 index 参数读取第 N 张，默认 0） */
+    @GetMapping("/attachments/{fragmentId}")
+    public ResponseEntity<byte[]> attachment(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("fragmentId") UUID fragmentId,
+            @RequestParam(value = "index", required = false, defaultValue = "0") int index) {
+        AttachmentService.DecryptedAttachment data = service.downloadAttachment(principal.userId(), fragmentId, index);
+        MediaType mediaType = MediaType.APPLICATION_OCTET_STREAM;
+        if (data.contentType() != null && !data.contentType().isBlank()) {
+            try {
+                mediaType = MediaType.parseMediaType(data.contentType());
+            } catch (IllegalArgumentException ignored) {
+                // fallback to octet-stream
+            }
+        }
+        ContentDisposition disposition = ContentDisposition.inline()
+                .filename(data.filename(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .body(data.bytes());
+    }
+
+    @GetMapping("/stats")
+    public ApiResponse<IngestStatsView> stats(@AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(service.stats(principal.userId()));
+    }
+
+    @GetMapping("/lexicon")
+    public ApiResponse<List<LexiconItemView>> lexicon() {
+        return ApiResponse.ok(service.listLexicon());
+    }
+
+    @PostMapping("/prefilter/preview")
+    public ApiResponse<RulePrefilter.PrefilterResult> previewPrefilter(
+            @RequestBody PrefilterPreviewRequest request) {
+        return ApiResponse.ok(service.previewPrefilter(request == null ? "" : request.text()));
+    }
+
+    @GetMapping("/retries")
+    public ApiResponse<List<RetryItemView>> retries(@AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(service.listRetries(principal.userId()));
+    }
+
+    @PostMapping("/retries/{id}/retry")
+    public ApiResponse<IngestResult> retryNow(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id) {
+        return ApiResponse.ok(service.retryNow(principal.userId(), id));
+    }
+
+    private static String resolveKey(String headerKey, String bodyKey) {
+        if (headerKey != null && !headerKey.isBlank()) {
+            return headerKey.trim();
+        }
+        if (bodyKey != null && !bodyKey.isBlank()) {
+            return bodyKey.trim();
+        }
+        return null;
+    }
+}

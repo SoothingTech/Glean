@@ -1,0 +1,100 @@
+### Glean 采集接入自测（5.7.3.3 全量接口）
+@host = http://localhost:8080/api/v1
+
+### 1. 手动投递（JSON 文本：命中词典 + 正则）
+POST {{host}}/ingest/manual
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+Idempotency-Key: manual-001
+
+{
+  "text": "周五下午三点前到菜鸟驿站取下快递，取件码 8-2-1234",
+  "channel": "TEXT",
+  "senderId": "13800001234"
+}
+
+### 2. 手动投递重复文本（5 分钟内命中指纹去重 E1003，code 仍为 0，deduped=true）
+POST {{host}}/ingest/manual
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+
+{
+  "text": "　周五下午三点前到菜鸟驿站取下快递，取件码　８－２－１２３４ 📦 ",
+  "channel": "TEXT",
+  "senderId": "13800001234"
+}
+
+### 3. 手动投递普通闲聊（D1 未命中规则初筛，prefiltered=false）
+POST {{host}}/ingest/manual
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+
+{
+  "text": "哈哈哈哈今天天气真不错",
+  "channel": "TEXT"
+}
+
+### 4. 查看数据源适配器状态
+GET {{host}}/ingest/sources
+Authorization: Bearer {{access_token}}
+
+### 5. QQ OneBot 11 回调（需先升级至 L2）
+POST {{host}}/ingest/bot/qq
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+
+{
+  "post_type": "message",
+  "message_type": "group",
+  "group_id": "123456789",
+  "user_id": "20260001",
+  "message_id": "qq-msg-001",
+  "raw_message": "[CQ:at,qq=10001] 明天上午 10 点前到图书馆还书，别忘了"
+}
+
+### 6. 微信 iLink 回调（需 L2）
+POST {{host}}/ingest/bot/wechat
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+
+{
+  "msgid": "wx-msg-001",
+  "from_user": "wxid_alice",
+  "room_id": "wx_room_dorm",
+  "content": "本周五前交宿舍电费 50 元"
+}
+
+### 7. 端侧通知批量上报（≤50 条/批，需 L3）
+POST {{host}}/ingest/notification
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+Idempotency-Key: notify-batch-001
+
+{
+  "items": [
+    {
+      "appPackage": "com.tencent.mm",
+      "appName": "微信",
+      "title": "导员通知",
+      "text": "下周一上午九点前提交体检表到校医院",
+      "senderId": "counselor",
+      "notificationId": "n-1001"
+    },
+    {
+      "appPackage": "com.tencent.mm",
+      "appName": "微信",
+      "title": "群聊",
+      "text": "收到谢谢",
+      "senderId": "classmate",
+      "notificationId": "n-1002"
+    }
+  ]
+}
+
+### 8. 查询已采集消息片段（游标分页）
+GET {{host}}/ingest/fragments?limit=10
+Authorization: Bearer {{access_token}}
+
+### 9. 采集统计与词典
+GET {{host}}/ingest/stats
+Authorization: Bearer {{access_token}}

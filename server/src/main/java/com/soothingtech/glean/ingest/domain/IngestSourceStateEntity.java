@@ -1,0 +1,127 @@
+package com.soothingtech.glean.ingest.domain;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.IdClass;
+import jakarta.persistence.Table;
+
+import java.io.Serializable;
+import java.time.OffsetDateTime;
+import java.util.Objects;
+import java.util.UUID;
+
+/** 用户维度的消息源适配器在线状态（5.7.3.3 GET /ingest/sources） */
+@Entity
+@Table(name = "ingest_source_state")
+@IdClass(IngestSourceStateEntity.SourceStateId.class)
+public class IngestSourceStateEntity {
+
+    @Id
+    @Column(name = "user_id", nullable = false)
+    private UUID userId;
+
+    @Id
+    @Enumerated(EnumType.STRING)
+    @Column(name = "source_id", nullable = false, length = 16)
+    private SourceType sourceId;
+
+    @Column(name = "online", nullable = false)
+    private boolean online;
+
+    @Column(name = "last_heartbeat_at")
+    private OffsetDateTime lastHeartbeatAt;
+
+    @Column(name = "last_message_at")
+    private OffsetDateTime lastMessageAt;
+
+    @Column(name = "status_note", length = 128)
+    private String statusNote;
+
+    @Column(name = "updated_at", nullable = false)
+    private OffsetDateTime updatedAt;
+
+    protected IngestSourceStateEntity() {
+    }
+
+    public IngestSourceStateEntity(UUID userId, SourceType sourceId, boolean online, String statusNote) {
+        OffsetDateTime now = OffsetDateTime.now();
+        this.userId = userId;
+        this.sourceId = sourceId;
+        this.online = online;
+        this.statusNote = statusNote;
+        this.updatedAt = now;
+    }
+
+    public void setOnline(boolean online, String note) {
+        OffsetDateTime now = OffsetDateTime.now();
+        this.online = online;
+        this.statusNote = note;
+        if (online) {
+            this.lastHeartbeatAt = now;
+        }
+        this.updatedAt = now;
+    }
+
+    public void touchMessage(OffsetDateTime capturedAt) {
+        OffsetDateTime now = OffsetDateTime.now();
+        this.lastMessageAt = capturedAt == null ? now : capturedAt;
+        this.lastHeartbeatAt = now;
+        this.updatedAt = now;
+    }
+
+    public UUID getUserId() {
+        return userId;
+    }
+
+    public SourceType getSourceId() {
+        return sourceId;
+    }
+
+    public boolean isOnline() {
+        return online;
+    }
+
+    public OffsetDateTime getLastHeartbeatAt() {
+        return lastHeartbeatAt;
+    }
+
+    public OffsetDateTime getLastMessageAt() {
+        return lastMessageAt;
+    }
+
+    public String getStatusNote() {
+        return statusNote;
+    }
+
+    public OffsetDateTime getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public static class SourceStateId implements Serializable {
+        private UUID userId;
+        private SourceType sourceId;
+
+        public SourceStateId() {
+        }
+
+        public SourceStateId(UUID userId, SourceType sourceId) {
+            this.userId = userId;
+            this.sourceId = sourceId;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SourceStateId that)) return false;
+            return Objects.equals(userId, that.userId) && sourceId == that.sourceId;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(userId, sourceId);
+        }
+    }
+}

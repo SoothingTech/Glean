@@ -6,6 +6,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -36,17 +37,34 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     }
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return HttpMethod.OPTIONS.matches(request.getMethod());
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
-        String header = request.getHeader("Authorization");
-        if (header != null && header.startsWith(BEARER)) {
-            String token = header.substring(BEARER.length()).trim();
-            if (!token.isEmpty() && !blacklist.isRevoked(token)) {
-                authenticate(token);
-            }
+        String token = extractToken(request);
+        if (token != null && !token.isEmpty() && !blacklist.isRevoked(token)) {
+            authenticate(token);
         }
         chain.doFilter(request, response);
+    }
+
+    private String extractToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header != null && header.startsWith(BEARER)) {
+            return header.substring(BEARER.length()).trim();
+        }
+        String uri = request.getRequestURI();
+        if (uri != null && uri.startsWith("/ws/")) {
+            String param = request.getParameter("access_token");
+            if (param != null && !param.isBlank()) {
+                return param.trim();
+            }
+        }
+        return null;
     }
 
     private void authenticate(String token) {

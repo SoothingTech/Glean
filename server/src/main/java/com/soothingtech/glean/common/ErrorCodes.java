@@ -12,6 +12,21 @@ public final class ErrorCodes {
     private ErrorCodes() {
     }
 
+    /** 不支持的消息源 */
+    public static final String UNSUPPORTED_SOURCE = "E1001";
+
+    /** 附件超限（>10 MB） */
+    public static final String ATTACHMENT_TOO_LARGE = "E1002";
+
+    /** 指纹重复（已去重，静默计数） */
+    public static final String DUPLICATE_FINGERPRINT = "E1003";
+
+    /** 机器人适配器不可用 */
+    public static final String BOT_ADAPTER_UNAVAILABLE = "E1004";
+
+    /** 本地媒体识别服务（media-ai）不可用或超时 */
+    public static final String MEDIA_AI_UNAVAILABLE = "E1005";
+
     /** 未认证 / 令牌过期 */
     public static final String UNAUTHENTICATED = "E5001";
 
@@ -32,4 +47,7 @@ public final class ErrorCodes {
 
     /** 参数校验失败（公共段补充，文档 5.8.1 未定义 400 类错误码） */
     public static final String BAD_REQUEST = "E9001";
+
+    /** 限流 */
+    public static final String RATE_LIMITED = "E9003";
 }

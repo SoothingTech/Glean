@@ -1,0 +1,30 @@
+{
+  "SourceType": [
+    { "code": "QQ", "db": "QQ", "label": "QQ" },
+    { "code": "WECHAT", "db": "WECHAT", "label": "微信" },
+    { "code": "MANUAL", "db": "MANUAL", "label": "手动" },
+    { "code": "NOTIFY", "db": "NOTIFY", "label": "通知" }
+  ],
+  "ConsentLevel": [
+    { "code": "L0", "db": "L0", "label": "关闭" },
+    { "code": "L1", "db": "L1", "label": "手动投递" },
+    { "code": "L2", "db": "L2", "label": "机器人会话" },
+    { "code": "L3", "db": "L3", "label": "通知感知" }
+  ],
+  "TaskType": [
+    { "code": "PICKUP", "db": "取件", "label": "取件" },
+    { "code": "PAYMENT", "db": "缴费", "label": "缴费" },
+    { "code": "BOOKING", "db": "预约", "label": "预约" },
+    { "code": "RETURN", "db": "归还", "label": "归还" },
+    { "code": "APPOINTMENT", "db": "约定", "label": "约定" }
+  ],
+  "TaskStatus": [
+    { "code": "CANDIDATE", "db": "CANDIDATE", "label": "候选" },
+    { "code": "PENDING_CONFIRM", "db": "PENDING_CONFIRM", "label": "待确认" },
+    { "code": "CONFIRMED", "db": "CONFIRMED", "label": "已确认" },
+    { "code": "SCHEDULED", "db": "SCHEDULED", "label": "已排程" },
+    { "code": "DONE", "db": "DONE", "label": "已完成" },
+    { "code": "CANCELLED", "db": "CANCELLED", "label": "已取消" },
+    { "code": "EXPIRED", "db": "EXPIRED", "label": "已过期" }
+  ]
+}

@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">拾零</string>
+    <string name="title_activity_main">拾零</string>
+    <string name="package_name">com.soothingtech.glean</string>
+    <string name="custom_url_scheme">com.soothingtech.glean</string>
+    <string name="notification_listener_label">拾零通知感知服务</string>
+</resources>

@@ -16,8 +16,40 @@ const submitting = ref(false)
 const sending = ref(false)
 const countdown = ref(0)
 const errorText = ref('')
+const phoneTouched = ref(false)
+const sendAttempted = ref(false)
+/** 记录已成功发送验证码的手机号，切换手机号或未发送验证码时禁止直接点击「进入」 */
+const sentPhone = ref<string | null>(null)
 
-const canSubmit = computed(() => /^1[3-9]\d{9}$/.test(phone.value) && code.value.length >= 4)
+const validPhone = computed(() => /^1[3-9]\d{9}$/.test(phone.value))
+const phoneError = computed(() => {
+  const val = phone.value
+  if (!val) {
+    return phoneTouched.value || sendAttempted.value ? '请输入手机号' : ''
+  }
+  if (/[^\d]/.test(val)) {
+    return '手机号只能包含数字，请勿输入字母、空格或符号'
+  }
+  if (!val.startsWith('1')) {
+    return '手机号须以 1 开头'
+  }
+  if (val.length >= 2 && !/^1[3-9]/.test(val)) {
+    return '手机号第二位须为 3–9'
+  }
+  if (val.length > 11) {
+    return `手机号应为 11 位数字（当前已输入 ${val.length} 位）`
+  }
+  if (val.length < 11 && (phoneTouched.value || sendAttempted.value)) {
+    return `请输入完整的 11 位手机号（当前已输入 ${val.length} 位）`
+  }
+  return ''
+})
+const codeSentForCurrentPhone = computed(
+  () => validPhone.value && sentPhone.value === phone.value,
+)
+const canSubmit = computed(
+  () => codeSentForCurrentPhone.value && /^\d{4,8}$/.test(code.value.trim()),
+)
 
 const pieces = [
   { offset: '-26px', delay: '0ms', solid: false },
@@ -37,15 +69,17 @@ onMounted(() => {
 })
 
 async function send() {
-  if (!/^1[3-9]\d{9}$/.test(phone.value)) {
-    errorText.value = '请输入 11 位手机号。'
+  sendAttempted.value = true
+  phoneTouched.value = true
+  if (!validPhone.value) {
     return
   }
   sending.value = true
   errorText.value = ''
   try {
     await sendSmsCode(phone.value)
-    ElMessage.success('验证码已发送')
+    sentPhone.value = phone.value
+    ElMessage.success('验证码已下发（开发环境固定为 123456）')
     countdown.value = 60
     window.clearInterval(timer)
     timer = window.setInterval(() => {
@@ -60,13 +94,17 @@ async function send() {
 }
 
 async function submit() {
+  if (!codeSentForCurrentPhone.value) {
+    errorText.value = '请先点击「获取验证码」后再进入。'
+    return
+  }
   if (!canSubmit.value) return
   submitting.value = true
   errorText.value = ''
   try {
-    await auth.login(phone.value, code.value)
+    await auth.login(phone.value, code.value.trim())
     const redirect = route.query.redirect
-    await router.replace(typeof redirect === 'string' ? redirect : { name: 'consent' })
+    await router.replace(typeof redirect === 'string' ? redirect : { name: 'ingest' })
   } catch (error) {
     errorText.value = error instanceof ApiError ? error.message : '登录失败'
     if (!(error instanceof ApiError)) notifyError(error)
@@ -106,15 +144,18 @@ async function submit() {
       <form class="form" @submit.prevent="submit">
         <h1 class="form__title">登录</h1>
 
-        <label class="field">
+        <label class="field" :class="{ 'field--error': Boolean(phoneError) }">
           <span class="field__label">手机号</span>
           <el-input
             v-model="phone"
             size="large"
-            maxlength="11"
+            maxlength="20"
             placeholder="11 位手机号"
             autocomplete="tel"
+            @blur="phoneTouched = true"
+            @input="errorText = ''"
           />
+          <span v-if="phoneError" class="field__error" role="alert">{{ phoneError }}</span>
         </label>
 
         <label class="field">
@@ -127,7 +168,12 @@ async function submit() {
               placeholder="6 位验证码"
               autocomplete="one-time-code"
             />
-            <el-button size="large" :loading="sending" :disabled="countdown > 0" @click="send">
+            <el-button
+              size="large"
+              :loading="sending"
+              :disabled="countdown > 0"
+              @click="send"
+            >
               {{ countdown > 0 ? `${countdown}s` : '获取验证码' }}
             </el-button>
           </div>

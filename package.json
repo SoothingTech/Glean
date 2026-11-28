@@ -1,0 +1,11 @@
+{
+  "name": "glean-monorepo",
+  "private": true,
+  "scripts": {
+    "dev:web": "pnpm --filter glean-web dev",
+    "build:web": "pnpm --filter glean-web build",
+    "dev:mobile": "pnpm --filter glean-mobile dev",
+    "build:mobile": "pnpm --filter glean-mobile build",
+    "typecheck:mobile": "pnpm --filter glean-mobile typecheck"
+  }
+}

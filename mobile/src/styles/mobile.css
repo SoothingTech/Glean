@@ -1,0 +1,189 @@
+/* ---------------------------------------------------------------
+   拾零 Glean Mobile — 设计令牌与 Vant 4 主题覆盖
+   延续 PC 端「纸与索引卡」风格：清爽亮色底 + 深松绿主色 + 1px 细线
+   --------------------------------------------------------------- */
+:root {
+  --paper: #ffffff;
+  --surface: #f4f6f6;
+  --line: #e3e7e6;
+  --line-strong: #cdd4d2;
+
+  --ink: #171a1f;
+  --ink-soft: #454c52;
+  --muted: #757d84;
+
+  --pine: #1e4e45;
+  --pine-deep: #173d36;
+  --pine-wash: #e8f0ed;
+
+  --warn: #8a5618;
+  --warn-wash: #fbf6ee;
+  --warn-line: #d6b68a;
+  --danger: #a33a2c;
+
+  --font-display: 'Songti SC', 'Source Han Serif SC', 'Noto Serif SC', serif;
+  --font-ui: 'PingFang SC', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
+
+  /* Vant 4 主题映射 */
+  --van-primary-color: #1e4e45;
+  --van-success-color: #1e4e45;
+  --van-danger-color: #a33a2c;
+  --van-warning-color: #8a5618;
+  --van-background: #f4f6f6;
+  --van-background-2: #ffffff;
+  --van-text-color: #171a1f;
+  --van-text-color-2: #454c52;
+  --van-text-color-3: #757d84;
+  --van-border-color: #e3e7e6;
+  --van-nav-bar-background: #ffffff;
+  --van-nav-bar-title-text-color: #171a1f;
+  --van-nav-bar-icon-color: #1e4e45;
+  --van-nav-bar-text-color: #1e4e45;
+  --van-tabbar-background: #ffffff;
+  --van-tabbar-item-active-color: #1e4e45;
+  --van-tabbar-item-text-color: #757d84;
+  --van-tabs-bottom-bar-color: #1e4e45;
+  --van-tabs-nav-background: #ffffff;
+  --van-button-primary-background: #1e4e45;
+  --van-button-primary-border-color: #1e4e45;
+  --van-switch-on-background: #1e4e45;
+  --van-checkbox-checked-icon-color: #1e4e45;
+  --van-radio-checked-icon-color: #1e4e45;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+
+.glean-page {
+  padding: 14px 14px calc(76px + env(safe-area-inset-bottom));
+}
+
+.glean-card {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+
+.glean-card + .glean-card {
+  margin-top: 12px;
+}
+
+.glean-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.glean-card__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.glean-card__sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.glean-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  border: 1px solid var(--line-strong);
+  color: var(--ink-soft);
+  background: var(--paper);
+  white-space: nowrap;
+}
+
+.glean-chip--pine {
+  border-color: transparent;
+  background: var(--pine-wash);
+  color: var(--pine);
+  font-weight: 600;
+}
+
+.glean-chip--warn {
+  border-color: var(--warn-line);
+  background: var(--warn-wash);
+  color: var(--warn);
+}
+
+.glean-chip--muted {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.glean-demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--warn-line);
+  background: var(--warn-wash);
+  color: var(--warn);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.glean-preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.glean-preset-btn {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.glean-preset-btn:active {
+  background: var(--pine-wash);
+  border-color: var(--pine);
+  color: var(--pine);
+}
+
+.glean-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
