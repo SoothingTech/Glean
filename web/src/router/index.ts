@@ -17,6 +17,11 @@ const router = createRouter({
       children: [
         { path: '', redirect: '/ingest' },
         {
+          path: 'calendar',
+          name: 'calendar',
+          component: () => import('@/views/CalendarView.vue'),
+        },
+        {
           path: 'ingest',
           name: 'ingest',
           component: () => import('@/views/IngestView.vue'),
