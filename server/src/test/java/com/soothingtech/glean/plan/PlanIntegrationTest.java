@@ -1,0 +1,201 @@
+package com.soothingtech.glean.plan;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 排程骨架（#41）：贪心求解产出无冲突方案；重排取代旧方案；区间查询只返回与区间相交的当前方案。
+ */
+@SpringBootTest
+class PlanIntegrationTest {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    @Autowired
+    private WebApplicationContext wac;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    private MockMvc mockMvc;
+
+    private final List<UUID> tasks = new ArrayList<>();
+    private final List<UUID> fragments = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .build();
+    }
+
+    @Test
+    void replanProducesNonOverlappingPlansInsideWindows() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(10);
+        UUID a = seedTask(s.userId(), "取快递", day, day.plusHours(2), "CONFIRMED");
+        UUID b = seedTask(s.userId(), "还书", day, day.plusHours(2), "CONFIRMED");
+        UUID c = seedTask(s.userId(), "缴费", null, null, "CONFIRMED");
+
+        List<JsonNode> plans = replan(s);
+        assertThat(plans).hasSize(3);
+
+        // 两两不重叠
+        for (int i = 0; i < plans.size(); i++) {
+            for (int j = i + 1; j < plans.size(); j++) {
+                assertThat(overlaps(plans.get(i), plans.get(j))).isFalse();
+            }
+        }
+        // 有窗口的任务必须落在窗口内
+        for (JsonNode plan : plans) {
+            String taskId = plan.path("taskId").asString();
+            if (taskId.equals(a.toString()) || taskId.equals(b.toString())) {
+                OffsetDateTime start = OffsetDateTime.parse(plan.path("start").asString());
+                OffsetDateTime end = OffsetDateTime.parse(plan.path("end").asString());
+                assertThat(start).isAfterOrEqualTo(day.minusMinutes(1));
+                assertThat(end).isBeforeOrEqualTo(day.plusHours(2).plusMinutes(1));
+            }
+        }
+        cleanup();
+    }
+
+    @Test
+    void replanSupersedesPreviousPlanKeepingOneCurrent() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "预约体检", day, day.plusHours(3), "CONFIRMED");
+
+        replan(s);
+        replan(s);
+
+        Integer current = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NULL", Integer.class, task);
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task);
+        Integer superseded = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NOT NULL", Integer.class, task);
+
+        assertThat(current).isEqualTo(1);
+        assertThat(total).isEqualTo(2);
+        assertThat(superseded).isEqualTo(1);
+        cleanup();
+    }
+
+    @Test
+    void rangeReturnsOnlyIntersectingCurrentPlans() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS);
+        seedTask(s.userId(), "上午的事", day.plusHours(9), day.plusHours(10), "CONFIRMED");
+        seedTask(s.userId(), "下午的事", day.plusHours(15), day.plusHours(16), "CONFIRMED");
+
+        replan(s);
+
+        String from = day.plusHours(8).toString();
+        String to = day.plusHours(12).toString();
+        MvcResult res = mockMvc.perform(get("/api/v1/plans")
+                        .param("from", from)
+                        .param("to", to)
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        assertThat(data.size()).isEqualTo(1);
+        assertThat(data.get(0).path("title").asString()).isEqualTo("上午的事");
+        cleanup();
+    }
+
+    private boolean overlaps(JsonNode left, JsonNode right) {
+        OffsetDateTime ls = OffsetDateTime.parse(left.path("start").asString());
+        OffsetDateTime le = OffsetDateTime.parse(left.path("end").asString());
+        OffsetDateTime rs = OffsetDateTime.parse(right.path("start").asString());
+        OffsetDateTime re = OffsetDateTime.parse(right.path("end").asString());
+        return ls.isBefore(re) && le.isAfter(rs);
+    }
+
+    private List<JsonNode> replan(Session s) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/replan")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        List<JsonNode> plans = new ArrayList<>();
+        data.forEach(plans::add);
+        return plans;
+    }
+
+    private UUID seedTask(UUID userId, String title, OffsetDateTime start, OffsetDateTime end, String status) {
+        UUID fragmentId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO message_fragment (id, user_id, source_id, text, fingerprint, prefiltered, truncated, metadata, captured_at, created_at) "
+                        + "VALUES (?, ?, 'MANUAL', ?, ?, true, false, '{}'::jsonb, now(), now())",
+                fragmentId, userId, title, "fp:v1:" + UUID.randomUUID().toString().replace("-", ""));
+        UUID taskId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO task (id, user_id, source_message_id, title, type, window_start, window_end, confidence, status, evidence, version, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, '取件', ?, ?, 0.60, ?, '{}'::jsonb, 0, now(), now())",
+                taskId, userId, fragmentId, title, start, end, status);
+        tasks.add(taskId);
+        fragments.add(fragmentId);
+        return taskId;
+    }
+
+    private void cleanup() {
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM plan WHERE task_id = ?", id));
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM task WHERE id = ?", id));
+        fragments.forEach(id -> jdbcTemplate.update("DELETE FROM message_fragment WHERE id = ?", id));
+        tasks.clear();
+        fragments.clear();
+    }
+
+    private Session newSession() throws Exception {
+        String phone = "137" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
+        mockMvc.perform(post("/api/v1/auth/sms-code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\"}"))
+                .andExpect(status().isOk());
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\",\"code\":\"123456\","
+                                + "\"deviceId\":\"dev-plan\",\"platform\":\"Web\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token = objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("accessToken").asString();
+        MvcResult me = mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        UUID userId = UUID.fromString(objectMapper.readTree(me.getResponse().getContentAsString())
+                .path("data").path("userId").asString());
+        return new Session(token, userId);
+    }
+
+    private record Session(String accessToken, UUID userId) {
+    }
+}
