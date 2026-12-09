@@ -29,6 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 任务写路径（#34）：确认/完成/取消/编辑/撤销、乐观锁与非法迁移。
  */
 @SpringBootTest
+@org.springframework.test.context.TestPropertySource(properties =
+        "glean.events.task-closed-key=test:glean:events:task_closed:write")
 class TaskWriteIntegrationTest {
 
     @Autowired
@@ -39,6 +41,9 @@ class TaskWriteIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     private MockMvc mockMvc;
 
@@ -226,6 +231,25 @@ class TaskWriteIntegrationTest {
                 "INSERT INTO task_revision (id, task_id, version, action, before, after, created_at) "
                         + "VALUES (?, ?, 0, 'CREATED', '{}'::jsonb, '{}'::jsonb, now())",
                 UUID.randomUUID(), taskId);
+    }
+
+    /** 完成/取消要发 TaskClosed（5.4.2）：plan/remind 订阅后立刻释放时段与提醒 */
+    @Test
+    void donePublishesTaskClosedEvent() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "事件发布");
+        // 先确认再完成（合法迁移路径）
+        postOk(s, "/api/v1/tasks/" + taskId + "/confirm", null);
+        postOk(s, "/api/v1/tasks/" + taskId + "/done", null);
+
+        var records = redis.opsForStream()
+                .range("test:glean:events:task_closed:write", org.springframework.data.domain.Range.unbounded());
+        assertThat(records).isNotNull();
+        assertThat(records.stream().anyMatch(r -> taskId.toString()
+                .equals(String.valueOf(r.getValue().get("taskId"))))).isTrue();
+        assertThat(records.stream().anyMatch(r -> "TaskClosed"
+                .equals(String.valueOf(r.getValue().get("eventType"))))).isTrue();
+        cleanup();
     }
 
     private void cleanup() {

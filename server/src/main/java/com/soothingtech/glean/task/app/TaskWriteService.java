@@ -1,5 +1,8 @@
 package com.soothingtech.glean.task.app;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
@@ -36,6 +39,8 @@ import java.util.UUID;
 @Service
 public class TaskWriteService {
 
+    private static final Logger log = LoggerFactory.getLogger(TaskWriteService.class);
+
     /** 撤销时间窗（5.7.3.4：5 分钟内有效） */
     private static final Duration UNDO_WINDOW = Duration.ofMinutes(5);
     private static final int TITLE_MAX = 60;
@@ -44,15 +49,29 @@ public class TaskWriteService {
     private final TaskRevisionRepository revisionRepository;
     private final TaskQueryService queryService;
     private final ConsentFacade consentFacade;
+    /** TaskClosed 事件发布（5.4.2）；发布失败只告警，不影响写入 */
+    private final org.springframework.data.redis.core.StringRedisTemplate redis;
+    private final String taskClosedStreamKey;
+    private final long taskClosedMaxLen;
 
     public TaskWriteService(TaskRepository taskRepository,
                             TaskRevisionRepository revisionRepository,
                             TaskQueryService queryService,
-                            ConsentFacade consentFacade) {
+                            ConsentFacade consentFacade,
+                            org.springframework.data.redis.core.StringRedisTemplate redis,
+                            @org.springframework.beans.factory.annotation.Value(
+                                    "${glean.events.task-closed-key:glean:events:task_closed}")
+                            String taskClosedStreamKey,
+                            @org.springframework.beans.factory.annotation.Value(
+                                    "${glean.events.stream-maxlen:10000}")
+                            long taskClosedMaxLen) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.queryService = queryService;
         this.consentFacade = consentFacade;
+        this.redis = redis;
+        this.taskClosedStreamKey = taskClosedStreamKey;
+        this.taskClosedMaxLen = taskClosedMaxLen;
     }
 
     @Transactional
@@ -160,7 +179,49 @@ public class TaskWriteService {
         task.changeStatus(target);   // 非法迁移抛 E2006
         Task saved = taskRepository.saveAndFlush(task);
         record(saved, action, before);
+        if (target == TaskStatus.DONE || target == TaskStatus.CANCELLED) {
+            publishTaskClosedAfterCommit(userId, taskId, target);
+        }
         return queryService.detail(userId, taskId);
+    }
+
+    /**
+     * 发布 TaskClosed（5.4.2）：plan/remind 订阅后立刻释放时段、注销提醒。
+     *
+     * <p>事务提交后才发，避免回滚的任务也把事件发出去；发送失败只告警——
+     * 排程侧还有「重排时对账」兜底，事件丢失不会造成永久残留。
+     */
+    private void publishTaskClosedAfterCommit(UUID userId, UUID taskId, TaskStatus status) {
+        Runnable publish = () -> {
+            try {
+                java.util.Map<String, String> payload = new java.util.LinkedHashMap<>();
+                payload.put("eventId", java.util.UUID.randomUUID().toString());
+                payload.put("eventType", "TaskClosed");
+                payload.put("taskId", taskId.toString());
+                payload.put("userId", userId.toString());
+                payload.put("status", status.code());
+                payload.put("closedAt", OffsetDateTime.now().toString());
+                redis.opsForStream().add(
+                        org.springframework.data.redis.connection.stream.StreamRecords
+                                .mapBacked(payload).withStreamKey(taskClosedStreamKey));
+                if (taskClosedMaxLen > 0) {
+                    redis.opsForStream().trim(taskClosedStreamKey, taskClosedMaxLen, true);
+                }
+            } catch (RuntimeException e) {
+                log.warn("发布 TaskClosed 失败 taskId={}: {}", taskId, e.getMessage());
+            }
+        };
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            publish.run();
+                        }
+                    });
+        } else {
+            publish.run();
+        }
     }
 
     private Task load(UUID userId, UUID taskId) {
