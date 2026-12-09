@@ -51,6 +51,7 @@
   "ReminderResult": [
     { "code": "DELIVERED", "db": "DELIVERED", "label": "已送达" },
     { "code": "ACKED", "db": "ACKED", "label": "已确认" },
-    { "code": "IGNORED", "db": "IGNORED", "label": "已忽略" }
+    { "code": "IGNORED", "db": "IGNORED", "label": "已忽略" },
+    { "code": "SUPPRESSED", "db": "SUPPRESSED", "label": "已抑制" }
   ]
 }
