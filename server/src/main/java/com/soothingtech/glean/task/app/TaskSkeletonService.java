@@ -14,6 +14,8 @@ import com.soothingtech.glean.task.extract.Draft;
 import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
 import com.soothingtech.glean.task.extract.EvidenceSpan;
 import com.soothingtech.glean.task.extract.RuleExtractor;
+import com.soothingtech.glean.task.triage.ConfidenceCalculator;
+import com.soothingtech.glean.task.triage.TriagePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -57,17 +59,21 @@ public class TaskSkeletonService {
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
     private final RuleExtractor ruleExtractor;
+    /** #33：字段级加权置信度与三档分流 */
+    private final TriagePolicy triagePolicy;
 
     public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
                                ConsentFacade consentFacade,
-                               RuleExtractor ruleExtractor) {
+                               RuleExtractor ruleExtractor,
+                               TriagePolicy triagePolicy) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
         this.ruleExtractor = ruleExtractor;
+        this.triagePolicy = triagePolicy;
     }
 
     /**
@@ -111,8 +117,17 @@ public class TaskSkeletonService {
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
+        // #33：按已有分项归一化算加权置信度，再按阈值三档分流
+        // （时间/地点分项由 #31/#32 提供，接入后自动纳入，公式不变）
+        double confidenceValue = ConfidenceCalculator.calculate(draft.confidenceParts());
+        TaskStatus initialStatus = triagePolicy.decide(confidenceValue);
+        BigDecimal confidence = BigDecimal.valueOf(confidenceValue)
+                .setScale(3, java.math.RoundingMode.HALF_UP);
+        evidence.put("confidenceTotal", confidenceValue);
+        evidence.put("confidencePartsUsed", ConfidenceCalculator.presentParts(draft.confidenceParts()));
+
         Task task = new Task(UUID.randomUUID(), userId, messageId,
-                title, type, SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
+                title, type, confidence, initialStatus, evidence);
         // B3：降级原因必须落到 task.degraded_reason 列，列表/详情才看得到
         task.setDegradedReason(draft.degradedReason());
         task.setWindowStart(draft.windowStart());
