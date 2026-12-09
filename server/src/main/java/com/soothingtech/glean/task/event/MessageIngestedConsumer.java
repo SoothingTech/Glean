@@ -103,6 +103,8 @@ public class MessageIngestedConsumer {
     public void ensureConsumerGroup() {
         if (!consumerEnabled) {
             // 不建组：否则每个测试上下文都留一个空消费组，只增不减（评审 P77-1）
+            // 生产误设 false 会静默停止建任务，启动时必须喊一声（评审 P77-4）
+            log.warn("任务事件消费者已关闭（glean.task.consumer-enabled=false）：不会从事件流建任务，仅测试环境应如此");
             return;
         }
         try {
