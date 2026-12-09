@@ -182,9 +182,9 @@ public class ConsentChangedConsumer {
         IngestSourceStateEntity existing = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId).orElse(null);
         if (existing == null) {
             sourceStateRepository.save(new IngestSourceStateEntity(userId, sourceId, true, note));
-        } else if (!existing.isOnline() && existing.getStatusNote() != null
-                && existing.getStatusNote().contains("撤回")) {
-            existing.setOnline(true, note);
+        } else if (!existing.isOnline()) {
+            // 不写心跳：授权恢复不代表已连接，避免「从未连接」被展示成在线 90 秒
+            existing.markReady(note);
             sourceStateRepository.save(existing);
         }
     }

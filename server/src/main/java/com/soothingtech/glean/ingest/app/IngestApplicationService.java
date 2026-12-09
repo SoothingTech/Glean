@@ -609,7 +609,8 @@ public class IngestApplicationService {
         for (SourceType type : SourceType.values()) {
             boolean authorized = level.covers(type.requiredConsent());
             IngestSourceStateEntity state = stateMap.get(type);
-            boolean online = authorized && (state == null || state.isOnlineNow());
+            // 机器人来源没有状态行时按「未连接」处理；无心跳通道的来源交给 recorded 标志
+            boolean online = authorized && (state == null ? !type.isBot() : state.isOnlineNow());
             String status;
             String message;
             if (!authorized) {
@@ -617,7 +618,9 @@ public class IngestApplicationService {
                 message = "需开启 " + type.requiredConsent().name() + " 授权";
             } else if (!online) {
                 status = "OFFLINE";
-                message = type.isBot() ? "机器人已离线，可手动投递" : "适配器未连接";
+                message = type.usesHeartbeat()
+                        ? "近期无心跳（消息仍会处理）"
+                        : (type.isBot() ? "机器人未连接，可手动投递" : "适配器未连接");
             } else {
                 status = "ONLINE";
                 message = state != null && state.getStatusNote() != null

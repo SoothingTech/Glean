@@ -66,6 +66,16 @@ public class IngestSourceStateEntity {
         this.updatedAt = now;
     }
 
+    /**
+     * 只标记「已授权/就绪」，<b>不</b>伪造心跳时间。
+     * 用于授权恢复这类并非真实连接的时刻，避免让「已授权未连接」看起来像刚心跳过。
+     */
+    public void markReady(String note) {
+        this.online = true;
+        this.statusNote = note;
+        this.updatedAt = OffsetDateTime.now();
+    }
+
     public void touchMessage(OffsetDateTime capturedAt) {
         OffsetDateTime now = OffsetDateTime.now();
         this.lastMessageAt = capturedAt == null ? now : capturedAt;
@@ -108,10 +118,11 @@ public class IngestSourceStateEntity {
         if (!online) {
             return false;
         }
-        if (!sourceId.isBot()) {
+        if (!sourceId.usesHeartbeat()) {
+            // 无心跳通道的来源（微信、QQ-HTTP）只看 recorded 标志，空闲不等同于离线
             return true;
         }
-        // 机器人来源从未收到过心跳（例如刚授权、尚未连接）：按「已授权未连接」处理
+        // 有心跳通道但从未收到心跳（例如刚授权、尚未连接）：按「已授权未连接」处理
         if (lastHeartbeatAt == null) {
             return false;
         }

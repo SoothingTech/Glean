@@ -32,6 +32,10 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
     private final IngestApplicationService ingestService;
     private final ObjectMapper objectMapper;
 
+    /** userId -> 该用户当前存活的 WS 会话 id；用于避免「旧会话关闭把新会话置离线」 */
+    private final java.util.concurrent.ConcurrentMap<java.util.UUID, java.util.Set<String>> liveSessions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     public OneBotWebSocketHandler(IngestApplicationService ingestService, ObjectMapper objectMapper) {
         this.ingestService = ingestService;
         this.objectMapper = objectMapper;
@@ -46,7 +50,9 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         log.info("OneBot 反向 WS 已连接 userId={} sessionId={}", principal.userId(), session.getId());
-        markSource(principal.userId(), true, "反向 WS 已连接");
+        if (registerSession(principal.userId(), session.getId())) {
+            markSource(principal.userId(), true, "反向 WS 已连接");
+        }
     }
 
     @Override
@@ -56,14 +62,43 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         log.info("OneBot 反向 WS 已断开 userId={} status={}", principal.userId(), status);
-        markSource(principal.userId(), false, "反向 WS 已断开");
+        if (unregisterSession(principal.userId(), session.getId())) {
+            markSource(principal.userId(), false, "反向 WS 已断开");
+        }
+    }
+
+    /** @return true 表示这是该用户的第一个存活会话 */
+    private boolean registerSession(java.util.UUID userId, String sessionId) {
+        java.util.Set<String> set = liveSessions.computeIfAbsent(userId, k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
+        synchronized (set) {
+            set.add(sessionId);
+            return set.size() == 1;
+        }
+    }
+
+    /** @return true 表示该用户名下已无存活会话 */
+    private boolean unregisterSession(java.util.UUID userId, String sessionId) {
+        java.util.Set<String> set = liveSessions.get(userId);
+        if (set == null) {
+            return true;
+        }
+        synchronized (set) {
+            set.remove(sessionId);
+            if (!set.isEmpty()) {
+                return false;
+            }
+        }
+        liveSessions.remove(userId, set);
+        return true;
     }
 
     private void markSource(java.util.UUID userId, boolean online, String note) {
         try {
             ingestService.updateSourceStatus(userId, SourceType.QQ, online, note);
+        } catch (com.soothingtech.glean.common.BizException e) {
+            // 授权不足是正常情况（例如用户仍是 L1），不要刷 warn 全栈
+            log.debug("跳过来源状态更新 userId={} online={} code={}", userId, online, e.getCode());
         } catch (RuntimeException e) {
-            // 授权不足或状态写入失败不应影响连接本身
             log.warn("更新 QQ 来源状态失败 userId={} online={}", userId, online, e);
         }
     }
