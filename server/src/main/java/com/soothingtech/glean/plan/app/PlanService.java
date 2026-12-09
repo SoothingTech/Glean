@@ -48,13 +48,16 @@ public class PlanService {
     private final PlanRepository planRepository;
     private final TaskQueryFacade taskQueryFacade;
     private final ConsentFacade consentFacade;
+    private final com.soothingtech.glean.remind.app.ReminderService reminderService;
 
     public PlanService(PlanRepository planRepository,
                        TaskQueryFacade taskQueryFacade,
-                       ConsentFacade consentFacade) {
+                       ConsentFacade consentFacade,
+                       com.soothingtech.glean.remind.app.ReminderService reminderService) {
         this.planRepository = planRepository;
         this.taskQueryFacade = taskQueryFacade;
         this.consentFacade = consentFacade;
+        this.reminderService = reminderService;
     }
 
     /** 重排：把所有可排任务重新放一遍，旧方案标为被取代（不删除，保留历史） */
@@ -99,7 +102,10 @@ public class PlanService {
                 old.supersede(plan.getId());
                 planRepository.saveAndFlush(old);
             });
-            planRepository.save(plan);
+            // 先 flush：reminder.plan_id 是立即校验的外键，方案行必须先落库
+            Plan savedPlan = planRepository.saveAndFlush(plan);
+            // 排程完成即注册提醒（#46）：改期会重新注册，旧触发器失效
+            reminderService.register(userId, savedPlan.getId(), task.id(), start);
             busy.add(new Interval(start, end));
             result.add(toView(plan, task.title()));
         }
@@ -151,7 +157,8 @@ public class PlanService {
                 current.getSolver(), current.getVersion() + 1);
         current.supersede(next.getId());
         planRepository.saveAndFlush(current);   // 先让旧行离开「当前」，再插新行（外键延迟校验）
-        planRepository.save(next);
+        Plan savedNext = planRepository.saveAndFlush(next);
+        reminderService.register(userId, savedNext.getId(), savedNext.getTaskId(), start);
 
         String title = taskQueryFacade.byId(userId, next.getTaskId()).map(TaskView::title).orElse(null);
         return toView(next, title);

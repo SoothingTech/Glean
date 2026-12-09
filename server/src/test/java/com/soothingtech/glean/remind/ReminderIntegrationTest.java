@@ -1,0 +1,210 @@
+package com.soothingtech.glean.remind;
+
+import com.soothingtech.glean.remind.app.ReminderService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 提醒骨架（#46）：排程后自动注册触发器；到点投递并回写结果；确认回执幂等。
+ */
+@SpringBootTest
+class ReminderIntegrationTest {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    @Autowired
+    private WebApplicationContext wac;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private ReminderService reminderService;
+
+    @Autowired
+    private StringRedisTemplate redis;
+
+    private MockMvc mockMvc;
+
+    private final List<UUID> tasks = new ArrayList<>();
+    private final List<UUID> fragments = new ArrayList<>();
+    private final List<UUID> plans = new ArrayList<>();
+
+    @BeforeEach
+    void setUp() {
+        this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .build();
+    }
+
+    @Test
+    void replanRegistersArmedReminder() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(10);
+        seedTask(s.userId(), "取快递", day, day.plusHours(1));
+
+        JsonNode plans = replan(s);
+        assertThat(plans.size()).isEqualTo(1);
+        UUID planId = UUID.fromString(plans.get(0).path("id").asString());
+        plans.forEach(p -> { });
+
+        String state = jdbcTemplate.queryForObject(
+                "SELECT state FROM reminder WHERE plan_id = ?", String.class, planId);
+        assertThat(state).isEqualTo("ARMED");
+
+        // 触发器应在方案开始前（提前量 10 分钟）
+        OffsetDateTime triggerAt = jdbcTemplate.queryForObject(
+                "SELECT trigger_at FROM reminder WHERE plan_id = ?", OffsetDateTime.class, planId);
+        OffsetDateTime start = OffsetDateTime.parse(plans.get(0).path("start").asString());
+        assertThat(triggerAt).isBefore(start);
+
+        // 队列里有成员
+        Long size = redis.opsForZSet().size(ReminderService.ZSET_KEY);
+        assertThat(size).isNotNull();
+        assertThat(size).isGreaterThanOrEqualTo(1);
+        cleanup();
+    }
+
+    @Test
+    void dueReminderIsDeliveredAndRemovedFromQueue() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "到点提醒", OffsetDateTime.now(ZONE).plusDays(2), null);
+        UUID reminderId = UUID.randomUUID();
+        OffsetDateTime past = OffsetDateTime.now().minusMinutes(1);
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'ARMED', now())",
+                reminderId, s.userId(), taskId, past);
+        redis.opsForZSet().add(ReminderService.ZSET_KEY, reminderId.toString(),
+                (double) past.toInstant().toEpochMilli());
+
+        reminderService.pollDue();
+
+        String state = jdbcTemplate.queryForObject(
+                "SELECT state FROM reminder WHERE id = ?", String.class, reminderId);
+        String result = jdbcTemplate.queryForObject(
+                "SELECT result FROM reminder WHERE id = ?", String.class, reminderId);
+        assertThat(state).isEqualTo("SENT");
+        assertThat(result).isEqualTo("DELIVERED");
+        assertThat(redis.opsForZSet().score(ReminderService.ZSET_KEY, reminderId.toString())).isNull();
+        cleanup();
+    }
+
+    @Test
+    void ackIsIdempotentAndListFiltersByTask() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "确认提醒", OffsetDateTime.now(ZONE).plusDays(2), null);
+        UUID reminderId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, result, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'SENT', 'DELIVERED', now())",
+                reminderId, s.userId(), taskId, OffsetDateTime.now());
+
+        ack(s, reminderId, "ACKED");
+        ack(s, reminderId, "ACKED");   // 重复确认不报错
+
+        MvcResult res = mockMvc.perform(get("/api/v1/reminders")
+                        .param("taskId", taskId.toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        assertThat(data.size()).isEqualTo(1);
+        assertThat(data.get(0).path("result").asString()).isEqualTo("ACKED");
+        cleanup();
+    }
+
+    private void ack(Session s, UUID reminderId, String result) throws Exception {
+        mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/ack")
+                        .param("result", result)
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk());
+    }
+
+    private JsonNode replan(Session s) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/replan")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+    }
+
+    private UUID seedTask(UUID userId, String title, OffsetDateTime start, OffsetDateTime end) {
+        UUID fragmentId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO message_fragment (id, user_id, source_id, text, fingerprint, prefiltered, truncated, metadata, captured_at, created_at) "
+                        + "VALUES (?, ?, 'MANUAL', ?, ?, true, false, '{}'::jsonb, now(), now())",
+                fragmentId, userId, title, "fp:v1:" + UUID.randomUUID().toString().replace("-", ""));
+        UUID taskId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO task (id, user_id, source_message_id, title, type, window_start, window_end, confidence, status, evidence, version, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, '取件', ?, ?, 0.60, 'CONFIRMED', '{}'::jsonb, 0, now(), now())",
+                taskId, userId, fragmentId, title, start, end);
+        tasks.add(taskId);
+        fragments.add(fragmentId);
+        return taskId;
+    }
+
+    private void cleanup() {
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM reminder WHERE task_id = ?", id));
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM plan WHERE task_id = ?", id));
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM task WHERE id = ?", id));
+        fragments.forEach(id -> jdbcTemplate.update("DELETE FROM message_fragment WHERE id = ?", id));
+        tasks.clear();
+        fragments.clear();
+        plans.clear();
+    }
+
+    private Session newSession() throws Exception {
+        String phone = "136" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
+        mockMvc.perform(post("/api/v1/auth/sms-code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\"}"))
+                .andExpect(status().isOk());
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\",\"code\":\"123456\","
+                                + "\"deviceId\":\"dev-remind\",\"platform\":\"Web\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token = objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("accessToken").asString();
+        MvcResult me = mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andReturn();
+        UUID userId = UUID.fromString(objectMapper.readTree(me.getResponse().getContentAsString())
+                .path("data").path("userId").asString());
+        return new Session(token, userId);
+    }
+
+    private record Session(String accessToken, UUID userId) {
+    }
+}

@@ -1,0 +1,44 @@
+package com.soothingtech.glean.remind.api;
+
+import com.soothingtech.glean.account.token.AuthPrincipal;
+import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.remind.api.dto.ReminderView;
+import com.soothingtech.glean.remind.app.ReminderService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.UUID;
+
+/** 提醒接口（5.7.3.6）。本片：查询与确认回执，投递通道留给后续切片。 */
+@RestController
+@RequestMapping("/api/v1/reminders")
+public class ReminderController {
+
+    private final ReminderService service;
+
+    public ReminderController(ReminderService service) {
+        this.service = service;
+    }
+
+    @GetMapping
+    public ApiResponse<List<ReminderView>> list(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestParam(value = "taskId", required = false) UUID taskId,
+            @RequestParam(value = "from", required = false) String from,
+            @RequestParam(value = "to", required = false) String to) {
+        return ApiResponse.ok(service.list(principal.userId(), taskId, from, to));
+    }
+
+    @PostMapping("/{id}/ack")
+    public ApiResponse<ReminderView> ack(@AuthenticationPrincipal AuthPrincipal principal,
+                                         @PathVariable("id") UUID id,
+                                         @RequestParam(value = "result", required = false) String result) {
+        return ApiResponse.ok(service.ack(principal.userId(), id, result));
+    }
+}
