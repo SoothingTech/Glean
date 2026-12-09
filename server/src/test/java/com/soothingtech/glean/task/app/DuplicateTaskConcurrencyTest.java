@@ -13,7 +13,6 @@ import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfig
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -45,7 +44,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>不走 HTTP，直接并发调用 {@code createSkeleton}，让多次调用真正撞上唯一索引
  * {@code uq_task_fragment}；HTTP 层在真实消费链路里已由 {@code ConsumerRetryTest} 覆盖。
  */
-@TestPropertySource(properties = "glean.task.consumer-enabled=true")
 @SpringBootTest
 @ActiveProfiles("test")
 class DuplicateTaskConcurrencyTest {

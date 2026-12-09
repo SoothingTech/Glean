@@ -113,10 +113,13 @@ class ConsumerRetryTest {
             redis.opsForStream().claim(STREAM, consumer.groupName(), WORKER, Duration.ZERO, id);
             Thread.sleep(50);
         }
-        Thread.sleep(2600);
-        // 注意：不能断言「回收前必不在死信」——@Scheduled(fixedDelay=2000) 的轮询任务
-        // 可能已经先一步把毒消息送进死信（测试线程与后台任务赛跑）。测结果，不测过程。
-        consumer.reclaimStalePending();
+        // 轮询到超时，而不是"睡固定时长 + 猜一次"：后台 @Scheduled(2000ms) 与测试线程
+        // 在抢同一个 claim 窗口，固定 sleep 会偶发失败（评审 P77-3）。
+        long deadline = System.currentTimeMillis() + 15_000;
+        while (stillPending(id) && System.currentTimeMillis() < deadline) {
+            consumer.reclaimStalePending();
+            Thread.sleep(200);
+        }
 
         assertThat(stillPending(id)).as("毒消息不应永远留在 pending").isFalse();
         assertThat(deadLetterIds()).as("毒消息应进入死信流").contains(id.getValue());

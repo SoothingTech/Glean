@@ -101,6 +101,10 @@ public class MessageIngestedConsumer {
 
     @PostConstruct
     public void ensureConsumerGroup() {
+        if (!consumerEnabled) {
+            // 不建组：否则每个测试上下文都留一个空消费组，只增不减（评审 P77-1）
+            return;
+        }
         try {
             redis.opsForStream().createGroup(STREAM_KEY, ReadOffset.from("0-0"), groupName);
         } catch (RuntimeException e) {
