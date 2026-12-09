@@ -147,7 +147,9 @@ onMounted(load)
                 <el-button size="small" @click="cancelEdit">取消</el-button>
               </template>
               <template v-else>
-                <h3 class="inbox__title">{{ item.title }}</h3>
+                <RouterLink :to="`/tasks/${item.taskId}`" class="inbox__title inbox__title--link">
+                  {{ item.title }}
+                </RouterLink>
                 <el-button size="small" text @click="startEdit(item)">编辑</el-button>
               </template>
             </div>
@@ -228,6 +230,15 @@ onMounted(load)
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+.inbox__title--link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.inbox__title--link:hover {
+  text-decoration: underline;
 }
 
 .inbox__meta {

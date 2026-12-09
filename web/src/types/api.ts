@@ -271,3 +271,57 @@ export interface TaskDetail {
   createdAt: string
   updatedAt: string
 }
+
+/** 字段级证据区间：span 以「码位」计，与原文一致 */
+export interface EvidenceSpan {
+  span: [number, number]
+  text: string
+}
+
+export interface ConfidenceExplainNode {
+  value: number
+  weight: number
+  contribution: number
+}
+
+/** 判读依据：字段区间 + 置信度明细（#33 起才有后者） */
+export interface TaskEvidence {
+  type?: EvidenceSpan
+  title?: EvidenceSpan
+  time?: EvidenceSpan
+  place?: EvidenceSpan
+  degraded?: boolean
+  degradedReason?: string
+  confidenceTotal?: number
+  confidenceParts?: Record<string, number>
+  confidencePartsUsed?: string[]
+  confidenceExplain?: Record<string, ConfidenceExplainNode>
+  extractTrace?: { rule: string; prompt: string; modelUsed: boolean }
+}
+
+export interface TaskDetailFull {
+  id: string
+  title: string
+  type: string | null
+  typeLabel: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  placeId: string | null
+  confidence: number
+  status: TaskStatus
+  statusLabel: string
+  timePrecision: string | null
+  evidence: TaskEvidence
+  degradedReason: string | null
+  sourceMessageId: string
+  source: {
+    messageId: string
+    text: string
+    capturedAt: string | null
+    sourceType: string | null
+  } | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}

@@ -1,0 +1,7 @@
+import { api } from './http'
+import type { TaskDetailFull } from '../types/api'
+
+/** 任务详情：含来源原文与判读依据（字段区间 + 置信度明细） */
+export function getTask(id: string): Promise<TaskDetailFull> {
+  return api<TaskDetailFull>({ url: `/tasks/${id}`, method: 'get' })
+}

@@ -27,6 +27,11 @@ const router = createRouter({
           component: () => import('@/views/IngestView.vue'),
         },
         {
+          path: 'tasks/:id',
+          name: 'task-detail',
+          component: () => import('@/views/TaskDetailView.vue'),
+        },
+        {
           path: 'consent',
           name: 'consent',
           component: () => import('@/views/ConsentView.vue'),
