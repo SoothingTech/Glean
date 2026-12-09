@@ -71,6 +71,27 @@ class TaskWriteIntegrationTest {
         cleanup();
     }
 
+    /**
+     * 回归：真实链路的任务在建任务时就写了一条 CREATED 修订（version=0）。
+     * 首次迁移如果不等 @Version 自增就写修订，会撞 (task_id, version) 唯一键，
+     * 表现为 500 被 /error 二次分派成 401。——本用例专门锁住这个坑。
+     */
+    @Test
+    void transitionWorksForTaskCreatedByPipeline() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "流水线建的任务");
+        seedCreatedRevision(taskId);
+
+        JsonNode confirmed = postOk(s, "/api/v1/tasks/" + taskId + "/confirm", null);
+        assertThat(confirmed.path("status").asString()).isEqualTo("CONFIRMED");
+        assertThat(confirmed.path("version").asInt()).isEqualTo(1);
+
+        // 撤销也应在有 CREATED 修订的情况下正常工作
+        JsonNode undone = postOk(s, "/api/v1/tasks/" + taskId + "/undo", null);
+        assertThat(undone.path("status").asString()).isEqualTo("CANDIDATE");
+        cleanup();
+    }
+
     @Test
     void staleVersionIsRejected() throws Exception {
         Session s = newSession();
@@ -197,6 +218,14 @@ class TaskWriteIntegrationTest {
         tasks.add(taskId);
         fragments.add(fragmentId);
         return taskId;
+    }
+
+    /** 模拟建任务时写入的 CREATED 修订（version=0），与 TaskSkeletonService 一致 */
+    private void seedCreatedRevision(UUID taskId) {
+        jdbcTemplate.update(
+                "INSERT INTO task_revision (id, task_id, version, action, before, after, created_at) "
+                        + "VALUES (?, ?, 0, 'CREATED', '{}'::jsonb, '{}'::jsonb, now())",
+                UUID.randomUUID(), taskId);
     }
 
     private void cleanup() {

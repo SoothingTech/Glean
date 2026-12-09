@@ -87,7 +87,9 @@ public class TaskWriteService {
         }
 
         ensureWindowOrder(task);
-        Task saved = taskRepository.save(task);
+        // saveAndFlush：@Version 必须在写 task_revision 之前自增，
+        // 否则修订记录会与建任务时的 version=0 撞唯一键 (task_id, version)
+        Task saved = taskRepository.saveAndFlush(task);
         record(saved, TaskRevision.ACTION_UPDATED, before);
         return queryService.detail(userId, taskId);
     }
@@ -138,7 +140,7 @@ public class TaskWriteService {
 
         Map<String, Object> before = snapshot(task);
         task.restoreStatus(previous);
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         record(saved, TaskRevision.ACTION_UNDONE, before);
         return queryService.detail(userId, taskId);
     }
@@ -156,7 +158,7 @@ public class TaskWriteService {
 
         Map<String, Object> before = snapshot(task);
         task.changeStatus(target);   // 非法迁移抛 E2006
-        Task saved = taskRepository.save(task);
+        Task saved = taskRepository.saveAndFlush(task);
         record(saved, action, before);
         return queryService.detail(userId, taskId);
     }
