@@ -28,10 +28,14 @@ public class TaskExportController {
     @GetMapping(value = "/tasks.csv", produces = "text/csv;charset=UTF-8")
     public ResponseEntity<String> exportTasks(@AuthenticationPrincipal AuthPrincipal principal,
                                               @RequestParam(value = "status", required = false) String status,
-                                              @RequestParam(value = "limit", required = false) Integer limit) {
-        String csv = exportService.exportCsv(principal.userId(), status, limit);
+                                              @RequestParam(value = "limit", required = false) Integer limit,
+                                              @RequestParam(value = "bom", required = false, defaultValue = "true")
+                                              boolean bom) {
+        String csv = exportService.exportCsv(principal.userId(), status, limit, bom);
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"tasks.csv\"")
+                // 导出的是个人数据，避免被中间层缓存
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(csv);
     }
 }

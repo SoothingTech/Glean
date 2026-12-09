@@ -114,6 +114,23 @@ class TaskExportIntegrationTest {
         assertThat(csv.replace("\uFEFF", "").split("\r\n")).hasSize(1);   // 只有表头
     }
 
+    /** ?bom=false 时应无 BOM；响应带 no-store，避免个人数据被缓存 */
+    @Test
+    void bomCanBeDisabledAndResponseIsNotCacheable() throws Exception {
+        Session s = newSession();
+        seedTask(s.userId(), "无 BOM 导出", "CONFIRMED");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/export/tasks.csv")
+                        .param("bom", "false")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String csv = res.getResponse().getContentAsString();
+        assertThat(csv).doesNotStartWith("\uFEFF");
+        assertThat(csv).startsWith("id,taskId,title");
+        assertThat(res.getResponse().getHeader("Cache-Control")).contains("no-store");
+    }
+
     @Test
     void filtersByStatusAndRejectsUnknown() throws Exception {
         Session s = newSession();

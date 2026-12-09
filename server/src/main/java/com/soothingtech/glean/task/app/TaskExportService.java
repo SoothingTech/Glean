@@ -41,8 +41,16 @@ public class TaskExportService {
     }
 
     /** @param status 可选，按状态精确过滤（接口用 code，如 CONFIRMED） */
-    @Transactional(readOnly = true)
     public String exportCsv(UUID userId, String status, Integer limit) {
+        return exportCsv(userId, status, limit, true);
+    }
+
+    /**
+     * @param withBom 是否输出 UTF-8 BOM。Excel 需要 BOM 才能正确识别中文；
+     *                脚本解析（Python csv / pandas）建议 `?bom=false`，否则首列名会带 \uFEFF
+     */
+    @Transactional(readOnly = true)
+    public String exportCsv(UUID userId, String status, Integer limit, boolean withBom) {
         consentFacade.atLeast(userId, ConsentLevel.L1);
         // 与 /tasks 语义一致：null 或 <=0 都取默认值；超上限封顶
         int size = limit == null || limit <= 0 ? DEFAULT_ROWS : Math.min(MAX_ROWS, limit);
@@ -62,7 +70,11 @@ public class TaskExportService {
         };
         List<Task> tasks = taskRepository.findAll(spec, page).getContent();
 
-        StringBuilder csv = new StringBuilder("\uFEFF").append(HEADER).append("\r\n");
+        StringBuilder csv = new StringBuilder();
+        if (withBom) {
+            csv.append('\uFEFF');
+        }
+        csv.append(HEADER).append("\r\n");
         for (Task task : tasks) {
             csv.append(escape(task.getId().toString())).append(',')
                     .append(escape(task.getId().toString())).append(',')
