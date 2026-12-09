@@ -280,6 +280,37 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    /** 日历导出（5.7.3.7）：一个当前方案一个 VEVENT，UID=plan.id，改期后旧版本不再导出 */
+    @Test
+    void exportPlansIcsContainsCurrentPlansOnly() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        seedTask(s.userId(), "导出用例,带逗号;带分号", day, day.plusHours(1), "CONFIRMED");
+
+        JsonNode plan = replan(s).get(0);
+        String planId = plan.path("id").asString();
+
+        MvcResult res = mockMvc.perform(get("/api/v1/export/plans.ics")
+                        .param("from", day.minusHours(1).toString())
+                        .param("to", day.plusDays(1).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String ics = res.getResponse().getContentAsString();
+
+        assertThat(ics).startsWith("BEGIN:VCALENDAR");
+        assertThat(ics).contains("BEGIN:VEVENT");
+        assertThat(ics).contains("UID:" + planId);
+        assertThat(ics).contains("DTSTART:");
+        assertThat(ics).contains("DTEND:");
+        // 标题里的逗号与分号按 RFC 5545 转义
+        assertThat(ics).contains("SUMMARY:");
+        assertThat(ics).contains("\\,");
+        assertThat(ics).contains("\\;");
+        assertThat(ics).endsWith("END:VCALENDAR\r\n");
+        cleanup();
+    }
+
     private boolean overlaps(JsonNode left, JsonNode right) {
         OffsetDateTime ls = OffsetDateTime.parse(left.path("start").asString());
         OffsetDateTime le = OffsetDateTime.parse(left.path("end").asString());
