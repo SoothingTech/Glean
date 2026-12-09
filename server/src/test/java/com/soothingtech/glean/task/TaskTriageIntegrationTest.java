@@ -65,12 +65,22 @@ class TaskTriageIntegrationTest {
     }
 
     @Test
-    void confidentButUntimedTextWaitsForConfirmation() throws Exception {
+    void confidentAndTimedTextAutoConfirms() throws Exception {
         Session s = newSession();
         Map<String, Object> row = create("明天下午三点前把快递取了", s.userId());
 
-        // 词典精确命中 + 标题完整 → 1.00；但缺 c_time，按默认策略停在待确认
-        assertThat(((Number) row.get("confidence")).doubleValue()).isEqualTo(1.00);
+        // #31 合入后时间分项参与加权：类型精确 + 标题完整 + 时间说得清 → ≥0.85 且有时时间
+        assertThat(((Number) row.get("confidence")).doubleValue()).isGreaterThanOrEqualTo(0.85);
+        assertThat((String) row.get("status")).isEqualTo(TaskStatus.CONFIRMED.name());
+    }
+
+    @Test
+    void confidentButUntimedTextWaitsForConfirmation() throws Exception {
+        Session s = newSession();
+        Map<String, Object> row = create("把快递取了", s.userId());
+
+        // 有类型但没时间 → 不该自动进日程（词典弱命中给 0.6，落在待确认档）
+        assertThat(((Number) row.get("confidence")).doubleValue()).isBetween(0.60, 0.85);
         assertThat((String) row.get("status")).isEqualTo(TaskStatus.PENDING_CONFIRM.name());
     }
 
@@ -79,7 +89,8 @@ class TaskTriageIntegrationTest {
         Session s = newSession();
         Map<String, Object> row = create("今天天气不错", s.userId());
 
-        assertThat(((Number) row.get("confidence")).doubleValue()).isZero();
+        // 「今天」会被解析成时间（c_time=0.8），但类型与标题都缺 → 总分仍低于 0.60
+        assertThat(((Number) row.get("confidence")).doubleValue()).isLessThan(0.60);
         assertThat((String) row.get("status")).isEqualTo(TaskStatus.CANDIDATE.name());
     }
 

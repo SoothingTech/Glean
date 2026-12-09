@@ -119,16 +119,22 @@ public class TaskSkeletonService {
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
-        // #33：按权重表归一化算置信度（两位小数，与 numeric(3,2) 对齐），再按阈值三档分流
+        // #33：把 #31 的时间解析精度也计入 c_time，再按权重表归一化。
+        // MINUTE/HOUR/DAY 是「说得清」的确定值，RANGE 只能框范围，UNKNOWN 视为没有时间分项
         java.util.Map<String, Double> weights = triageProperties.getWeights();
-        double confidenceValue = ConfidenceCalculator.calculate(draft.confidenceParts(), weights);
-        java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(draft.confidenceParts(), weights);
-        boolean hasTime = partsUsed.contains("c_time");
+        java.util.Map<String, Double> parts = new java.util.LinkedHashMap<>(draft.confidenceParts());
+        Double timeConfidence = confidenceForPrecision(draft.timePrecision());
+        if (timeConfidence != null) {
+            parts.put("c_time", timeConfidence);
+        }
+        double confidenceValue = ConfidenceCalculator.calculate(parts, weights);
+        java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(parts, weights);
+        boolean hasTime = hasTime(draft);
         TaskStatus initialStatus = triagePolicy.decide(confidenceValue, hasTime);
         BigDecimal confidence = BigDecimal.valueOf(confidenceValue).setScale(2, java.math.RoundingMode.HALF_UP);
         evidence.put("confidenceTotal", confidenceValue);
         evidence.put("confidencePartsUsed", partsUsed);
-        evidence.put("confidenceExplain", ConfidenceCalculator.explain(draft.confidenceParts(), weights));
+        evidence.put("confidenceExplain", ConfidenceCalculator.explain(parts, weights));
 
         Task task = new Task(UUID.randomUUID(), userId, messageId,
                 title, type, confidence, initialStatus, evidence);
@@ -197,6 +203,23 @@ public class TaskSkeletonService {
     }
 
     /** 是否真的解析出了时间：三列任一非空且精度不是 UNKNOWN */
+    /**
+     * 时间精度 → 分项置信度（#33 与 #31 的接缝）。
+     * RANGE 只能框出范围，给 0.6；UNKNOWN 不参与（返回 null，走缺失分项归一化）。
+     */
+    private static Double confidenceForPrecision(com.soothingtech.glean.task.extract.TimePrecision precision) {
+        if (precision == null) {
+            return null;
+        }
+        return switch (precision) {
+            case MINUTE -> 1.0;
+            case HOUR -> 0.9;
+            case DAY -> 0.8;
+            case RANGE -> 0.6;
+            case UNKNOWN -> null;
+        };
+    }
+
     private static boolean hasTime(Draft draft) {
         if (draft == null || draft.timePrecision() == null || draft.timePrecision().isUnknown()) {
             return false;

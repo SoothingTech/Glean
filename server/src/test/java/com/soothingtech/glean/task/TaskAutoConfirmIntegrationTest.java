@@ -68,6 +68,8 @@ class TaskAutoConfirmIntegrationTest {
     void highConfidenceAutoConfirmsAndCanBeUndone() throws Exception {
         Session s = newSession();
         UUID fragmentId = UUID.randomUUID();
+        // 带时间的高置信文本：验证自动入库后 CREATED 修订可回滚。
+        // 「关闭时间要求」这个开关本身的语义由 TriagePolicyTest 覆盖（单测更直接）
         String text = "明天下午三点前把快递取了";
         String fingerprint = "fp:v1:" + UUID.randomUUID().toString().replace("-", "");
         jdbcTemplate.update(
@@ -80,7 +82,7 @@ class TaskAutoConfirmIntegrationTest {
 
         Map<String, Object> row = jdbcTemplate.queryForMap(
                 "SELECT id, status, confidence FROM task WHERE source_message_id = ?", fragmentId);
-        assertThat(((Number) row.get("confidence")).doubleValue()).isEqualTo(1.00);
+        assertThat(((Number) row.get("confidence")).doubleValue()).isGreaterThanOrEqualTo(0.85);
         assertThat((String) row.get("status")).isEqualTo(TaskStatus.CONFIRMED.name());
 
         // 一键撤销的可回滚前提：CREATED 修订的 before 必须记录初始状态 CANDIDATE。
