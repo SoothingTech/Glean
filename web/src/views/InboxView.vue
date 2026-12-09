@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { cancelTask, confirmTask, doneTask, fetchInbox, patchTask, undoTask } from '@/api/views'
+import { exportTasksCsv } from '@/api/tasks'
 import { notifyError } from '@/api/http'
 import type { InboxItem, TaskStatus } from '@/types/api'
 
@@ -28,6 +29,28 @@ const summary = computed(() => {
     ? '收件箱是空的'
     : `${items.value.length} 条待办，${pending} 条等待确认`
 })
+
+/** 导出当前用户的任务清单（.csv，Excel 可直接打开） */
+async function downloadCsv() {
+  busyId.value = '__export__'
+  try {
+    const status = filter.value === 'all' ? undefined : filter.value
+    const blob = await exportTasksCsv(status)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'tasks.csv'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    ElMessage.success('已导出 .csv')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    busyId.value = null
+  }
+}
 
 async function load() {
   loading.value = true
@@ -131,6 +154,7 @@ onMounted(load)
           <el-radio-button label="CANDIDATE">候选</el-radio-button>
         </el-radio-group>
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button size="small" :loading="busyId === '__export__'" @click="downloadCsv">导出 CSV</el-button>
       </div>
 
       <el-empty v-if="!loading && items.length === 0" description="还没有待办：去「信息采集」粘贴一条消息试试" />
