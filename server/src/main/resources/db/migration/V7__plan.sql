@@ -24,5 +24,7 @@ CREATE TABLE plan (
 CREATE UNIQUE INDEX uq_plan_task_current ON plan (task_id) WHERE superseded_by IS NULL;
 CREATE INDEX idx_plan_user_start ON plan (user_id, start_at);
 CREATE INDEX idx_plan_task ON plan (task_id, created_at DESC);
+-- 历史链按被取代指针回查；删除方案时需要
+CREATE INDEX idx_plan_superseded_by ON plan (superseded_by);
 
 COMMENT ON TABLE plan IS '排程结果：任务在时间轴上的一次占位（#41 骨架，先由贪心求解器产出）';

@@ -13,7 +13,8 @@ public interface ReminderRepository extends JpaRepository<Reminder, UUID> {
 
     List<Reminder> findByUserIdAndTaskIdOrderByTriggerAtAsc(UUID userId, UUID taskId);
 
-    List<Reminder> findByPlanIdIn(java.util.Collection<UUID> planIds);
-
     List<Reminder> findByIdIn(java.util.Collection<UUID> ids);
+
+    /** 对账：已到点但仍处于指定状态的提醒 */
+    List<Reminder> findByTriggerAtLessThanEqualAndState(OffsetDateTime triggerAt, String state);
 }

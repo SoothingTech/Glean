@@ -4,6 +4,7 @@ import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.common.Times;
 import com.soothingtech.glean.remind.api.dto.ReminderView;
 import com.soothingtech.glean.remind.domain.Reminder;
 import com.soothingtech.glean.remind.domain.ReminderRepository;
@@ -26,8 +27,17 @@ import java.util.UUID;
  * 提醒服务骨架（#46）：注册触发器 → 到点投递 → 回写结果。
  *
  * <p>延迟队列用 Redis ZSET（member=reminderId，score=触发时刻毫秒）。
- * 本片只记录投递结果，真实推送通道（WS 下发 / 厂商推送）留给后续切片；
- * 断线补发（#49）与抑制降级（#48）也未接入。
+ *
+ * <p><b>队列自愈</b>（评审 B1）：ZSET 只增不减会让孤儿成员占满每批 50 个名额，
+ * 到点提醒永远投不出去。因此：
+ * <ul>
+ *   <li>每轮把「取到但库里没有 / 已非 ARMED」的成员一律 ZREM</li>
+ *   <li>取消旧提醒时同步 ZREM</li>
+ *   <li>{@link #reconcile()} 定期把「ARMED 且已到点但不在队列」的行补回队列</li>
+ * </ul>
+ *
+ * <p><b>失败降级</b>（评审 I5）：Redis 异常只记日志、不抛给调用方——
+ * 排程不能因为提醒注册失败而回滚。真实投递通道（WS / 厂商推送）留给后续切片。
  */
 @Service
 public class ReminderService {
@@ -40,6 +50,9 @@ public class ReminderService {
     private static final Duration LEAD = Duration.ofMinutes(10);
     private static final int POLL_BATCH = 50;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    /** 允许的确认结果，避免脏值落库（评审 S3） */
+    private static final Set<String> ALLOWED_RESULTS = Set.of(
+            Reminder.RESULT_ACKED, Reminder.RESULT_IGNORED, Reminder.RESULT_DELIVERED);
 
     private final ReminderRepository repository;
     private final StringRedisTemplate redis;
@@ -58,12 +71,19 @@ public class ReminderService {
      *
      * <p><b>按 taskId 取消旧提醒</b>：改期会生成新的 planId，若只按 planId 取消，
      * 上一版方案的提醒会留在队列里，用户会收到两次提醒（实测于 #46 联调）。
+     *
+     * <p>Redis 写失败不影响排程：只记 warn。
      */
     @Transactional
     public Reminder register(UUID userId, UUID planId, UUID taskId, OffsetDateTime planStart) {
-        repository.findByUserIdAndTaskIdOrderByTriggerAtAsc(userId, taskId).stream()
-                .filter(r -> Reminder.STATE_ARMED.equals(r.getState()))
-                .forEach(Reminder::cancel);
+        List<Reminder> old = repository.findByUserIdAndTaskIdOrderByTriggerAtAsc(userId, taskId);
+        for (Reminder reminder : old) {
+            if (Reminder.STATE_ARMED.equals(reminder.getState())) {
+                reminder.cancel();
+                repository.save(reminder);
+                removeFromQueue(reminder.getId().toString());
+            }
+        }
 
         OffsetDateTime now = OffsetDateTime.now();
         OffsetDateTime triggerAt = planStart.minus(LEAD);
@@ -72,12 +92,16 @@ public class ReminderService {
             triggerAt = now.plusSeconds(5);
         }
         Reminder reminder = repository.save(new Reminder(userId, planId, taskId, triggerAt, "POLL"));
-        redis.opsForZSet().add(ZSET_KEY, reminder.getId().toString(),
-                (double) triggerAt.toInstant().toEpochMilli());
+        enqueue(reminder.getId(), triggerAt);
         return reminder;
     }
 
-    /** 到点扫描：从 ZSET 取到期成员并投递（单实例语义；多实例需分布式锁） */
+    /**
+     * 到点扫描：取到期成员 → 投递 → 出队。
+     *
+     * <p>取到的成员**一定会出队**：行不存在（被级联删除）、已非 ARMED（被取消）、
+     * 或已投递，都不能留在队列里挡住后面的成员。
+     */
     @Scheduled(fixedDelay = 5000)
     @Transactional
     public void pollDue() {
@@ -92,22 +116,58 @@ public class ReminderService {
         if (due == null || due.isEmpty()) {
             return;
         }
+
         List<UUID> ids = new ArrayList<>();
         for (String raw : due) {
             try {
                 ids.add(UUID.fromString(raw));
-            } catch (IllegalArgumentException ignored) {
-                redis.opsForZSet().remove(ZSET_KEY, raw);   // 脏成员直接清掉
+            } catch (IllegalArgumentException e) {
+                removeFromQueue(raw);   // 脏成员直接清掉
             }
         }
         if (ids.isEmpty()) {
             return;
         }
+
+        Set<UUID> known = new java.util.HashSet<>();
         for (Reminder reminder : repository.findByIdIn(ids)) {
-            reminder.markSent(Reminder.RESULT_DELIVERED);
-            repository.save(reminder);
-            redis.opsForZSet().remove(ZSET_KEY, reminder.getId().toString());
-            log.debug("提醒已投递 reminderId={} taskId={}", reminder.getId(), reminder.getTaskId());
+            known.add(reminder.getId());
+            if (Reminder.STATE_ARMED.equals(reminder.getState())) {
+                reminder.markSent(Reminder.RESULT_DELIVERED);
+                repository.save(reminder);
+                log.debug("提醒已投递 reminderId={} taskId={}", reminder.getId(), reminder.getTaskId());
+            }
+        }
+        // 无论是已投递、已取消，还是行已不存在（级联删除），都出队
+        for (UUID id : ids) {
+            removeFromQueue(id.toString());
+        }
+        if (known.size() < ids.size()) {
+            log.debug("清理孤儿提醒队列成员 {} 个", ids.size() - known.size());
+        }
+    }
+
+    /**
+     * 对账：把「ARMED 且已到点、但不在队列里」的行补回队列。
+     *
+     * <p>覆盖两类丢失：注册时 Redis 写失败、以及队列被外部清空（运维/演练）。
+     */
+    @Scheduled(fixedDelay = 30_000)
+    @Transactional(readOnly = true)
+    public void reconcile() {
+        try {
+            OffsetDateTime horizon = OffsetDateTime.now().plusMinutes(1);
+            List<Reminder> candidates = repository.findByTriggerAtLessThanEqualAndState(horizon, Reminder.STATE_ARMED);
+            for (Reminder reminder : candidates) {
+                Double score = redis.opsForZSet().score(ZSET_KEY, reminder.getId().toString());
+                if (score == null) {
+                    redis.opsForZSet().add(ZSET_KEY, reminder.getId().toString(),
+                            (double) reminder.getTriggerAt().toInstant().toEpochMilli());
+                    log.info("对账补回提醒 reminderId={}", reminder.getId());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("提醒对账失败: {}", e.getMessage());
         }
     }
 
@@ -132,25 +192,51 @@ public class ReminderService {
         return reminders.stream().map(ReminderService::toView).toList();
     }
 
-    /** 客户端确认已展示 / 完成 / 忽略；幂等 */
+    /** 客户端确认已展示 / 忽略；幂等，且拒绝脏结果值与已取消的提醒 */
     @Transactional
     public ReminderView ack(UUID userId, UUID reminderId, String result) {
+        if (result != null && !result.isBlank() && !ALLOWED_RESULTS.contains(result)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400,
+                    "不支持的确认结果：" + result + "（可选 " + ALLOWED_RESULTS + "）");
+        }
         Reminder reminder = repository.findById(reminderId)
                 .filter(r -> r.getUserId().equals(userId))
                 .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "提醒不存在或无权访问"));
+        if (Reminder.STATE_CANCELLED.equals(reminder.getState())) {
+            throw new BizException(ErrorCodes.TASK_ILLEGAL_TRANSITION, 409, "提醒已取消，不能再确认");
+        }
         reminder.markAcked(result);
         repository.save(reminder);
         return toView(reminder);
     }
 
+    private void enqueue(UUID reminderId, OffsetDateTime triggerAt) {
+        try {
+            redis.opsForZSet().add(ZSET_KEY, reminderId.toString(),
+                    (double) triggerAt.toInstant().toEpochMilli());
+        } catch (RuntimeException e) {
+            // 排程不能因为提醒写队列失败而回滚；对账任务会补回
+            log.warn("提醒入队失败，等待对账补回 reminderId={}: {}", reminderId, e.getMessage());
+        }
+    }
+
+    private void removeFromQueue(String member) {
+        try {
+            redis.opsForZSet().remove(ZSET_KEY, member);
+        } catch (RuntimeException e) {
+            log.warn("提醒出队失败 member={}: {}", member, e.getMessage());
+        }
+    }
+
     private static ReminderView toView(Reminder reminder) {
         return new ReminderView(reminder.getId(), reminder.getPlanId(), reminder.getTaskId(),
-                reminder.getTriggerAt(), reminder.getChannel(), reminder.getState(), reminder.getResult());
+                Times.of(reminder.getTriggerAt()), reminder.getChannel(),
+                reminder.getState(), reminder.getResult());
     }
 
     private static OffsetDateTime parse(String raw, String field) {
         try {
-            return OffsetDateTime.parse(raw.trim());
+            return Times.of(OffsetDateTime.parse(raw.trim()));
         } catch (RuntimeException e) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, field + " 需为 ISO-8601 时间");
         }

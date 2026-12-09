@@ -12,7 +12,8 @@ CREATE TABLE reminder (
     result     varchar(32),
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT ck_reminder_state CHECK (state IN ('ARMED', 'SENT', 'CANCELLED')),
-    CONSTRAINT ck_reminder_channel CHECK (channel IN ('WS', 'POLL', 'LOCAL'))
+    CONSTRAINT ck_reminder_channel CHECK (channel IN ('WS', 'POLL', 'LOCAL')),
+    CONSTRAINT ck_reminder_result CHECK (result IS NULL OR result IN ('DELIVERED', 'ACKED', 'IGNORED'))
 );
 
 CREATE INDEX idx_reminder_user_time ON reminder (user_id, trigger_at);

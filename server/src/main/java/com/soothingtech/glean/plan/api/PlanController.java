@@ -41,12 +41,28 @@ public class PlanController {
         return ApiResponse.ok(service.move(principal.userId(), id, parseVersion(ifMatch), start, end));
     }
 
+    /**
+     * 严格解析 If-Match（评审 I6）：接受 `3` / `"3"` / `W/"3"`，其余一律 400。
+     *
+     * <p>不能用「剔掉非数字」的宽松写法：`W/"abc"` 会被剔成空串从而静默跳过版本校验。
+     */
     private static Integer parseVersion(String ifMatch) {
         if (ifMatch == null || ifMatch.isBlank()) {
             return null;
         }
-        String digits = ifMatch.replaceAll("[^0-9]", "");
-        return digits.isEmpty() ? null : Integer.valueOf(digits);
+        String value = ifMatch.trim();
+        if (value.startsWith("W/") || value.startsWith("w/")) {
+            value = value.substring(2).trim();
+        }
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        if (!value.matches("\\d{1,9}")) {
+            throw new com.soothingtech.glean.common.BizException(
+                    com.soothingtech.glean.common.ErrorCodes.BAD_REQUEST, 400,
+                    "If-Match 需为版本号，例如 \"3\" 或 W/\"3\"");
+        }
+        return Integer.valueOf(value);
     }
 
     @GetMapping

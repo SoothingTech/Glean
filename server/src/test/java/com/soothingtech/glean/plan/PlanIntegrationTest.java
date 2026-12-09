@@ -182,6 +182,86 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    /** 评审 I1：连续重排必须稳定，不能把候选任务自己的旧方案当忙时 */
+    @Test
+    void repeatedReplanIsStable() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        seedTask(s.userId(), "重排稳定性", day, day.plusHours(2), "CONFIRMED");
+
+        JsonNode first = replan(s).get(0);
+        JsonNode second = replan(s).get(0);
+        JsonNode third = replan(s).get(0);
+
+        assertThat(second.path("start").asString()).isEqualTo(first.path("start").asString());
+        assertThat(third.path("start").asString()).isEqualTo(first.path("start").asString());
+        cleanup();
+    }
+
+    /** 评审 S1：旧行的 superseded_by 必须指向新方案，而不只是"非空" */
+    @Test
+    void supersededPlanPointsToNewPlan() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "指向校验", day, day.plusHours(2), "CONFIRMED");
+
+        String firstId = replan(s).get(0).path("id").asString();
+        String secondId = replan(s).get(0).path("id").asString();
+
+        String supersededBy = jdbcTemplate.queryForObject(
+                "SELECT superseded_by::text FROM plan WHERE id = ?::uuid", String.class, firstId);
+        assertThat(supersededBy).isEqualTo(secondId);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by = ?::uuid",
+                Integer.class, task, secondId)).isEqualTo(1);
+        cleanup();
+    }
+
+    /** 评审 I3：改期不能破坏「方案互不重叠」 */
+    @Test
+    void moveRejectsOverlappingSlot() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        seedTask(s.userId(), "占位任务A", day, day.plusHours(1), "CONFIRMED");
+        seedTask(s.userId(), "占位任务B", day.plusHours(1), day.plusHours(2), "CONFIRMED");
+
+        List<JsonNode> plans = replan(s);
+        assertThat(plans).hasSize(2);
+        JsonNode a = plans.get(0);
+        String target = plans.get(1).path("start").asString();     // 10:00
+        OffsetDateTime newStart = OffsetDateTime.parse(target);
+
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/" + a.path("id").asString() + "/move")
+                        .param("start", newStart.toString())
+                        .param("end", newStart.plusMinutes(10).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(a.path("version").asInt())))
+                .andReturn();
+        assertThat(res.getResponse().getStatus()).isEqualTo(409);
+        cleanup();
+    }
+
+    /** 评审 I4：排不进的任务不能留陈旧方案 */
+    @Test
+    void unschedulableTaskLosesStalePlan() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "排不进的任务", day, day.plusHours(1), "CONFIRMED");
+        assertThat(replan(s)).hasSize(1);
+
+        // 把窗口挪到昨天：已经不可能再排
+        OffsetDateTime past = OffsetDateTime.now(ZONE).minusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        jdbcTemplate.update("UPDATE task SET window_start = ?, window_end = ? WHERE id = ?",
+                past, past.plusHours(1), task);
+
+        List<JsonNode> plans = replan(s);
+        assertThat(plans).isEmpty();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NULL",
+                Integer.class, task)).isZero();
+        cleanup();
+    }
+
     private boolean overlaps(JsonNode left, JsonNode right) {
         OffsetDateTime ls = OffsetDateTime.parse(left.path("start").asString());
         OffsetDateTime le = OffsetDateTime.parse(left.path("end").asString());

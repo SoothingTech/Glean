@@ -4,9 +4,11 @@ import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.common.Times;
 import com.soothingtech.glean.plan.api.dto.PlanView;
 import com.soothingtech.glean.plan.domain.Plan;
 import com.soothingtech.glean.plan.domain.PlanRepository;
+import com.soothingtech.glean.remind.app.ReminderService;
 import com.soothingtech.glean.task.facade.TaskQueryFacade;
 import com.soothingtech.glean.task.facade.TaskView;
 import org.slf4j.Logger;
@@ -17,20 +19,27 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * 排程引擎骨架（#41）：先用贪心求解器把任务放进空闲时段，跑通「任务 → 方案 → 查询」链路。
+ * 排程引擎骨架（#41）：贪心求解器把任务放进空闲时段，跑通「任务 → 方案 → 查询」链路。
  *
- * <p>设计文档的 CP-SAT 求解器（#42）与理由生成（#44）接入后，这里只换实现，
- * 契约（plan 表 + replan/query 接口 + 版本取代）保持不变。
+ * <p>设计文档的 CP-SAT（#42）与理由生成（#44）接入后只换实现，契约不变。
  *
- * <p>求解预算：本实现是同步贪心，天然在毫秒级；CP-SAT 接入后才需要 1 秒预算与超时降级。
+ * <p><b>评审修正</b>：
+ * <ul>
+ *   <li>忙时集合排除「候选任务自己的当前方案」，否则每次重排都会把自己挤走（I1）</li>
+ *   <li>所有对外时间与文案统一走 {@link Times}，避免同一方案出现 +08:00 与 Z 两副面孔（I2）</li>
+ *   <li>无法排入时不保留陈旧方案（I4）</li>
+ *   <li>当前方案取用时加行锁，避免并发重排撞部分唯一索引（B2）</li>
+ *   <li>提醒注册失败只告警，不回滚排程（I5）</li>
+ * </ul>
  */
 @Service
 public class PlanService {
@@ -41,19 +50,19 @@ public class PlanService {
     private static final Duration BUFFER = Duration.ofMinutes(5);
     private static final LocalTime DAY_START = LocalTime.of(9, 0);
     private static final LocalTime DAY_END = LocalTime.of(21, 0);
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final int HORIZON_DAYS = 14;
     private static final int QUERY_LIMIT = 100;
+    private static final Duration MAX_DURATION = Duration.ofHours(4);
 
     private final PlanRepository planRepository;
     private final TaskQueryFacade taskQueryFacade;
     private final ConsentFacade consentFacade;
-    private final com.soothingtech.glean.remind.app.ReminderService reminderService;
+    private final ReminderService reminderService;
 
     public PlanService(PlanRepository planRepository,
                        TaskQueryFacade taskQueryFacade,
                        ConsentFacade consentFacade,
-                       com.soothingtech.glean.remind.app.ReminderService reminderService) {
+                       ReminderService reminderService) {
         this.planRepository = planRepository;
         this.taskQueryFacade = taskQueryFacade;
         this.consentFacade = consentFacade;
@@ -72,42 +81,55 @@ public class PlanService {
                 .comparing(TaskView::deadline, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(TaskView::createdAt, Comparator.nullsLast(Comparator.naturalOrder())));
 
-        List<Interval> busy = new ArrayList<>();
-        for (Plan existing : planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId)) {
-            busy.add(new Interval(existing.getStartAt(), existing.getEndAt()));
+        Set<UUID> candidateTaskIds = new HashSet<>();
+        for (TaskView task : candidates) {
+            candidateTaskIds.add(task.id());
         }
 
-        OffsetDateTime now = OffsetDateTime.now().withSecond(0).withNano(0);
+        // 忙时集合：只算「不属于本次候选任务」的当前方案。
+        // 候选任务自己的旧方案不该挡自己的新位置（评审 I1：否则每次重排都会自挤一档）
+        List<Interval> busy = new ArrayList<>();
+        for (Plan existing : planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId)) {
+            if (!candidateTaskIds.contains(existing.getTaskId())) {
+                busy.add(new Interval(Times.of(existing.getStartAt()), Times.of(existing.getEndAt())));
+            }
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(Times.ZONE).withSecond(0).withNano(0);
         OffsetDateTime horizonEnd = now.plusDays(HORIZON_DAYS);
         List<PlanView> result = new ArrayList<>();
 
         for (TaskView task : candidates) {
-            OffsetDateTime earliest = task.windowStart() != null && task.windowStart().isAfter(now)
+            OffsetDateTime earliestRaw = task.windowStart() != null && task.windowStart().isAfter(now)
                     ? task.windowStart()
                     : now;
-            OffsetDateTime latest = task.windowEnd() != null ? task.windowEnd() : task.deadline();
+            OffsetDateTime latestRaw = task.windowEnd() != null ? task.windowEnd() : task.deadline();
+            OffsetDateTime earliest = Times.of(earliestRaw);
+            OffsetDateTime latest = Times.of(latestRaw);
             Duration duration = durationOf(task.type());
 
             OffsetDateTime start = place(earliest, latest, duration, busy, horizonEnd);
+            Optional<Plan> current = planRepository.lockCurrentByTaskId(task.id());
+
             if (start == null) {
-                log.debug("任务排不进可用时段 taskId={}", task.id());
+                // 评价 I4：排不进时不保留陈旧方案，否则接口说"没排上"、库里还躺着一条
+                current.ifPresent(old -> {
+                    planRepository.delete(old);
+                    log.info("任务无法排入可用时段，移除旧方案 taskId={}", task.id());
+                });
                 continue;
             }
             OffsetDateTime end = start.plus(duration);
 
             Plan plan = new Plan(userId, task.id(), start, end, reason(task, start), SOLVER_GREEDY);
-            // 先标旧方案并 flush：部分唯一索引 uq_plan_task_current 要求同一任务
-            // 任何时刻只有一条 superseded_by IS NULL，不能等 Hibernate 把 INSERT 排在 UPDATE 前
-            planRepository.findByTaskIdAndSupersededByIsNull(task.id()).ifPresent(old -> {
+            current.ifPresent(old -> {
                 old.supersede(plan.getId());
-                planRepository.saveAndFlush(old);
+                planRepository.saveAndFlush(old);   // 先让旧行离开「当前」，再插新行
             });
-            // 先 flush：reminder.plan_id 是立即校验的外键，方案行必须先落库
-            Plan savedPlan = planRepository.saveAndFlush(plan);
-            // 排程完成即注册提醒（#46）：改期会重新注册，旧触发器失效
-            reminderService.register(userId, savedPlan.getId(), task.id(), start);
+            Plan saved = planRepository.saveAndFlush(plan);
+            registerReminderQuietly(userId, saved, task);
             busy.add(new Interval(start, end));
-            result.add(toView(plan, task.title()));
+            result.add(toView(saved, task.title()));
         }
         return result;
     }
@@ -132,7 +154,8 @@ public class PlanService {
     /**
      * 改期（#45）：把当前方案移到新时段，旧行标记被取代，版本号 +1。
      *
-     * <p>用 {@code If-Match} 版本号做乐观锁：不一致直接 409，不静默覆盖。
+     * <p>校验（评审 I3）：不能改到过去、必须落在 09:00–21:00、时长不超过 4 小时、
+     * 且不能与同用户其它当前方案重叠——否则「方案两两不重叠」这个不变量一次 move 就破了。
      */
     @Transactional
     public PlanView move(UUID userId, UUID planId, Integer expectedVersion,
@@ -143,6 +166,18 @@ public class PlanService {
         if (!end.isAfter(start)) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "结束时间必须晚于开始时间");
         }
+        if (Duration.between(start, end).compareTo(MAX_DURATION) > 0) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "单次安排不能超过 4 小时");
+        }
+        OffsetDateTime now = OffsetDateTime.now(Times.ZONE);
+        if (start.isBefore(now.minusMinutes(1))) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "不能把安排改到过去");
+        }
+        OffsetDateTime dayStart = start.toLocalDate().atTime(DAY_START).atZone(Times.ZONE).toOffsetDateTime();
+        OffsetDateTime dayEnd = start.toLocalDate().atTime(DAY_END).atZone(Times.ZONE).toOffsetDateTime();
+        if (start.isBefore(dayStart) || end.isAfter(dayEnd)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "改期需在 09:00–21:00 之间");
+        }
 
         Plan current = planRepository.findByIdAndUserIdAndSupersededByIsNull(planId, userId)
                 .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "方案不存在或已被取代"));
@@ -151,22 +186,44 @@ public class PlanService {
                     "版本冲突：期望 " + expectedVersion + "，实际 " + current.getVersion());
         }
 
+        for (Plan other : planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId)) {
+            if (other.getId().equals(current.getId()) || other.getTaskId().equals(current.getTaskId())) {
+                continue;
+            }
+            OffsetDateTime otherStart = Times.of(other.getStartAt());
+            OffsetDateTime otherEnd = Times.of(other.getEndAt());
+            if (start.isBefore(otherEnd) && end.isAfter(otherStart)) {
+                throw new BizException(ErrorCodes.VERSION_CONFLICT, 409,
+                        "与新时段有冲突：该时段已被另一条安排占用");
+            }
+        }
+
         Plan next = new Plan(userId, current.getTaskId(), start, end,
                 "因为手动改期，所以安排在 " + start.toLocalDate() + " "
                         + start.toLocalTime().toString().substring(0, 5) + " 处理",
                 current.getSolver(), current.getVersion() + 1);
         current.supersede(next.getId());
-        planRepository.saveAndFlush(current);   // 先让旧行离开「当前」，再插新行（外键延迟校验）
-        Plan savedNext = planRepository.saveAndFlush(next);
-        reminderService.register(userId, savedNext.getId(), savedNext.getTaskId(), start);
+        planRepository.saveAndFlush(current);
+        Plan saved = planRepository.saveAndFlush(next);
+        taskQueryFacade.byId(userId, saved.getTaskId()).ifPresent(task -> registerReminderQuietly(userId, saved, task));
 
-        String title = taskQueryFacade.byId(userId, next.getTaskId()).map(TaskView::title).orElse(null);
-        return toView(next, title);
+        String title = taskQueryFacade.byId(userId, saved.getTaskId()).map(TaskView::title).orElse(null);
+        return toView(saved, title);
+    }
+
+    private void registerReminderQuietly(UUID userId, Plan plan, TaskView task) {
+        try {
+            reminderService.register(userId, plan.getId(), plan.getTaskId(), plan.getStartAt());
+        } catch (RuntimeException e) {
+            // 提醒是增强能力，失败不能拖垮排程（评审 I5）
+            log.warn("注册提醒失败，排程继续 planId={}: {}", plan.getId(), e.getMessage());
+        }
     }
 
     private PlanView toView(Plan plan, String title) {
         return new PlanView(plan.getId(), plan.getTaskId(), title,
-                plan.getStartAt(), plan.getEndAt(), plan.getReason(), plan.getSolver(), plan.getVersion());
+                Times.of(plan.getStartAt()), Times.of(plan.getEndAt()),
+                plan.getReason(), plan.getSolver(), plan.getVersion());
     }
 
     /** 贪心：从最早时刻起找第一个不冲突、且落在作息窗口内的时段 */
@@ -181,8 +238,8 @@ public class PlanService {
             if (latest != null && end.isAfter(latest)) {
                 return null;
             }
-            OffsetDateTime dayStart = candidate.toLocalDate().atTime(DAY_START).atZone(ZONE).toOffsetDateTime();
-            OffsetDateTime dayEnd = candidate.toLocalDate().atTime(DAY_END).atZone(ZONE).toOffsetDateTime();
+            OffsetDateTime dayStart = candidate.toLocalDate().atTime(DAY_START).atZone(Times.ZONE).toOffsetDateTime();
+            OffsetDateTime dayEnd = candidate.toLocalDate().atTime(DAY_END).atZone(Times.ZONE).toOffsetDateTime();
             if (candidate.isBefore(dayStart)) {
                 candidate = dayStart;
                 continue;
@@ -209,7 +266,7 @@ public class PlanService {
     private static OffsetDateTime align(OffsetDateTime time) {
         int minute = time.getMinute();
         int add = (15 - minute % 15) % 15;
-        return time.plusMinutes(add).withSecond(0).withNano(0);
+        return Times.of(time.plusMinutes(add).withSecond(0).withNano(0));
     }
 
     private static Duration durationOf(String typeCode) {
@@ -226,9 +283,10 @@ public class PlanService {
 
     /** 理由模板；#44 会换成由约束归因生成的「因为…所以…」 */
     private static String reason(TaskView task, OffsetDateTime start) {
-        String when = start.toLocalDate() + " " + start.toLocalTime().toString().substring(0, 5);
+        OffsetDateTime local = Times.of(start);
+        String when = local.toLocalDate() + " " + local.toLocalTime().toString().substring(0, 5);
         if (task.deadline() != null) {
-            return "因为截止时间是 " + task.deadline().toLocalDate() + "，所以安排在 " + when + " 处理";
+            return "因为截止时间是 " + Times.of(task.deadline()).toLocalDate() + "，所以安排在 " + when + " 处理";
         }
         return "因为这段时间空闲，所以安排在 " + when + " 处理";
     }
@@ -238,7 +296,7 @@ public class PlanService {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, field + " 不能为空");
         }
         try {
-            return OffsetDateTime.parse(raw.trim());
+            return Times.of(OffsetDateTime.parse(raw.trim()));
         } catch (RuntimeException e) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, field + " 需为 ISO-8601 时间");
         }

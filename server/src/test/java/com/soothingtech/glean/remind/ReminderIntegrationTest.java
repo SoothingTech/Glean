@@ -101,8 +101,12 @@ class ReminderIntegrationTest {
         seedTask(s.userId(), "改期取消旧提醒", day, day.plusHours(1));
 
         JsonNode plan = replan(s).get(0);
+        UUID planId = UUID.fromString(plan.path("id").asString());
+        UUID planTaskId = jdbcTemplate.queryForObject(
+                "SELECT task_id FROM plan WHERE id = ?", UUID.class, planId);
+        // 评审 I8：共享库上不能对全表断言，必须按本任务过滤
         Integer armedBefore = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM reminder WHERE state = 'ARMED'", Integer.class);
+                "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, planTaskId);
         assertThat(armedBefore).isEqualTo(1);
 
         OffsetDateTime newStart = day.plusHours(4);
@@ -114,9 +118,9 @@ class ReminderIntegrationTest {
                 .andExpect(status().isOk());
 
         Integer armedAfter = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM reminder WHERE state = 'ARMED'", Integer.class);
+                "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, planTaskId);
         Integer cancelled = jdbcTemplate.queryForObject(
-                "SELECT count(*) FROM reminder WHERE state = 'CANCELLED'", Integer.class);
+                "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'CANCELLED'", Integer.class, planTaskId);
         assertThat(armedAfter).isEqualTo(1);   // 只剩新方案那一条
         assertThat(cancelled).isEqualTo(1);    // 旧的那条被取消
         cleanup();
@@ -203,6 +207,11 @@ class ReminderIntegrationTest {
     }
 
     private void cleanup() {
+        // 先清 Redis 队列成员，再删行：否则会留下孤儿成员（评审 B1）
+        for (UUID taskId : tasks) {
+            jdbcTemplate.queryForList("SELECT id::text FROM reminder WHERE task_id = ?", String.class, taskId)
+                    .forEach(member -> redis.opsForZSet().remove(ReminderService.ZSET_KEY, member));
+        }
         tasks.forEach(id -> jdbcTemplate.update("DELETE FROM reminder WHERE task_id = ?", id));
         tasks.forEach(id -> jdbcTemplate.update("DELETE FROM plan WHERE task_id = ?", id));
         tasks.forEach(id -> jdbcTemplate.update("DELETE FROM task WHERE id = ?", id));
