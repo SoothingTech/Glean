@@ -228,6 +228,48 @@ class ReminderIntegrationTest {
         cleanup();
     }
 
+    /** 断线补发（#49）：只返回「已投递未确认」，ack 之后消失，被抑制的不进清单 */
+    @Test
+    void pendingListsDeliveredUnackedOnly() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "补发用例", OffsetDateTime.now(ZONE).plusDays(2), null);
+        UUID delivered = seedReminder(s.userId(), taskId, ReminderServiceZsetNow(), "SENT", "DELIVERED");
+        UUID suppressed = seedReminder(s.userId(), taskId, ReminderServiceZsetNow(), "SENT", "SUPPRESSED");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/reminders/pending")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        var ids = new java.util.ArrayList<String>();
+        data.forEach(node -> ids.add(node.path("id").asString()));
+        assertThat(ids).contains(delivered.toString());
+        assertThat(ids).doesNotContain(suppressed.toString());
+
+        ack(s, delivered, "ACKED");
+
+        MvcResult after = mockMvc.perform(get("/api/v1/reminders/pending")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var dataAfter = objectMapper.readTree(after.getResponse().getContentAsString()).path("data");
+        assertThat(dataAfter.size()).isZero();
+        cleanup();
+    }
+
+    private java.time.OffsetDateTime ReminderServiceZsetNow() {
+        return OffsetDateTime.now().minusMinutes(5);
+    }
+
+    private UUID seedReminder(UUID userId, UUID taskId, OffsetDateTime triggerAt, String state, String result) {
+        UUID id = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, result, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', ?, ?, now())",
+                id, userId, taskId, triggerAt, state, result);
+        return id;
+    }
+
     private void ack(Session s, UUID reminderId, String result) throws Exception {
         mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/ack")
                         .param("result", result)

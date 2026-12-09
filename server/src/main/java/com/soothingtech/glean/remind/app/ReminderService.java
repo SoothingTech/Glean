@@ -206,6 +206,28 @@ public class ReminderService {
         return reminders.stream().map(ReminderService::toView).toList();
     }
 
+    /**
+     * 断线补发（#49）：返回「已投递但还没 ack」的提醒。
+     *
+     * <p>客户端重连后拉这个清单，把离线期间错过的提醒补展示出来；
+     * 被抑制（SUPPRESSED）的提醒不进清单——它们本来就不该打扰用户。
+     *
+     * @param sinceRaw 可选，ISO-8601；默认取最近 7 天
+     */
+    @Transactional(readOnly = true)
+    public List<ReminderView> pending(UUID userId, String sinceRaw) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        OffsetDateTime since = sinceRaw == null || sinceRaw.isBlank()
+                ? OffsetDateTime.now(ZONE).minusDays(7)
+                : parse(sinceRaw, "since");
+        return repository
+                .findByUserIdAndStateAndResultAndTriggerAtAfterOrderByTriggerAtAsc(
+                        userId, Reminder.STATE_SENT, Reminder.RESULT_DELIVERED, since)
+                .stream()
+                .map(ReminderService::toView)
+                .toList();
+    }
+
     /** 客户端确认已展示 / 忽略；幂等，且拒绝脏结果值与已取消的提醒 */
     @Transactional
     public ReminderView ack(UUID userId, UUID reminderId, String result) {

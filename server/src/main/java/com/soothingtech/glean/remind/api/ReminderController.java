@@ -35,6 +35,14 @@ public class ReminderController {
         return ApiResponse.ok(service.list(principal.userId(), taskId, from, to));
     }
 
+    /** 断线补发：重连后拉取「已投递但未 ack」的提醒（#49） */
+    @GetMapping("/pending")
+    public ApiResponse<List<ReminderView>> pending(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestParam(value = "since", required = false) String since) {
+        return ApiResponse.ok(service.pending(principal.userId(), since));
+    }
+
     /** 延期：客户端传绝对时间 snoozeUntil，取消当前提醒并按新时刻重注册 */
     @PostMapping("/{id}/snooze")
     public ApiResponse<ReminderView> snooze(@AuthenticationPrincipal AuthPrincipal principal,
