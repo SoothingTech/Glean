@@ -34,6 +34,15 @@
     { "code": "RANGE", "db": "RANGE", "label": "区间" },
     { "code": "UNKNOWN", "db": "UNKNOWN", "label": "待定" }
   ],
+  "TaskRevisionAction": [
+    { "code": "CREATED", "db": "CREATED", "label": "创建" },
+    { "code": "UPDATED", "db": "UPDATED", "label": "编辑" },
+    { "code": "CONFIRMED", "db": "CONFIRMED", "label": "确认" },
+    { "code": "SCHEDULED", "db": "SCHEDULED", "label": "排程" },
+    { "code": "DONE", "db": "DONE", "label": "完成" },
+    { "code": "CANCELLED", "db": "CANCELLED", "label": "取消" },
+    { "code": "UNDONE", "db": "UNDONE", "label": "撤销" }
+  ],
   "PlanSolver": [
     { "code": "GREEDY", "db": "GREEDY", "label": "贪心" },
     { "code": "CP_SAT", "db": "CP_SAT", "label": "约束求解" }
