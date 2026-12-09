@@ -83,7 +83,8 @@ public class IngestController {
         byte[] want = expected.getBytes(StandardCharsets.UTF_8);
         byte[] got = provided == null ? new byte[0] : provided.getBytes(StandardCharsets.UTF_8);
         if (!MessageDigest.isEqual(want, got)) {
-            throw new BizException(ErrorCodes.UNAUTHENTICATED, 401, "回调密钥不正确");
+            // 用「无权限」而非 E5001：后者在前端会触发刷新令牌→登出，语义不符
+            throw new BizException(ErrorCodes.FORBIDDEN, 403, "回调密钥不正确");
         }
     }
 

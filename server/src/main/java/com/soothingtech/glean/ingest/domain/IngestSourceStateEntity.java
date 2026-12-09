@@ -108,8 +108,12 @@ public class IngestSourceStateEntity {
         if (!online) {
             return false;
         }
-        if (!sourceId.isBot() || lastHeartbeatAt == null) {
+        if (!sourceId.isBot()) {
             return true;
+        }
+        // 机器人来源从未收到过心跳（例如刚授权、尚未连接）：按「已授权未连接」处理
+        if (lastHeartbeatAt == null) {
+            return false;
         }
         return !lastHeartbeatAt.isBefore(now.minus(ONLINE_WINDOW));
     }

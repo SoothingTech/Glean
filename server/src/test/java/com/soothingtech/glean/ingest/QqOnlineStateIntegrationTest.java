@@ -24,9 +24,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * QQ 来源在线状态（#36 缺口）：心跳过期后应判为离线，回调入口返回 E1004。
+ * QQ 来源在线状态（#36 缺口）：
+ * <ul>
+ *   <li>心跳过期 → GET /sources 判为离线（展示层），但库里 recorded 标志不变</li>
+ *   <li>心跳过期不影响入站回调：一条已通过鉴权的消息本身就是存活证明，处理后会刷新心跳并自愈</li>
+ *   <li>只有「显式离线」（人工置离线 / 适配器断开）才拦回调并返回 E1004</li>
+ * </ul>
  *
- * <p>不做时间等待：直接把 last_heartbeat_at 回拨到窗口之外，再读接口与回调。
+ * <p>不做时间等待：直接把 last_heartbeat_at 回拨到窗口之外再观察。
  */
 @SpringBootTest
 class QqOnlineStateIntegrationTest {
@@ -50,56 +55,85 @@ class QqOnlineStateIntegrationTest {
     }
 
     @Test
-    void heartbeatTimeoutMarksBotOfflineAndRejectsCallback() throws Exception {
+    void expiredHeartbeatShowsOfflineButInboundMessageSelfHeals() throws Exception {
         String phone = "137" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
         Session session = login(phone);
-        String token = session.accessToken();
-        UUID userId = session.userId();
+        try {
+            grantL2(session.accessToken());
+            // 首次回调：没有来源状态，允许通过
+            assertCallbackCode(session.accessToken(), "qq-1", "0");
 
-        // 1) 升到 L2：QQ 回调要求 L2
+            // 置在线后把心跳回拨 10 分钟
+            putOnline(session.accessToken(), true);
+            assertThat(qqStatus(session.accessToken())).isEqualTo("ONLINE");
+            jdbcTemplate.update(
+                    "UPDATE ingest_source_state SET last_heartbeat_at = now() - interval '10 minutes' "
+                            + "WHERE user_id = ? AND source_id = 'QQ'", session.userId());
+
+            // 展示层：离线
+            assertThat(qqStatus(session.accessToken())).isEqualTo("OFFLINE");
+
+            // 关键：库里 recorded 标志没被改动，说明离线是「读时判定」
+            Boolean recorded = jdbcTemplate.queryForObject(
+                    "SELECT online FROM ingest_source_state WHERE user_id = ? AND source_id = 'QQ'",
+                    Boolean.class, session.userId());
+            assertThat(recorded).isTrue();
+
+            // 过期心跳不得拦消息：入站即存活证明
+            assertCallbackCode(session.accessToken(), "qq-2", "0");
+            assertThat(qqStatus(session.accessToken())).isEqualTo("ONLINE");
+        } finally {
+            cleanup(session.userId());
+        }
+    }
+
+    @Test
+    void explicitlyOfflineBotRejectsCallback() throws Exception {
+        String phone = "136" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
+        Session session = login(phone);
+        try {
+            grantL2(session.accessToken());
+            assertCallbackCode(session.accessToken(), "qq-off-1", "0");
+
+            putOnline(session.accessToken(), false);
+            assertThat(qqStatus(session.accessToken())).isEqualTo("OFFLINE");
+            assertCallbackCode(session.accessToken(), "qq-off-2", "E1004");
+        } finally {
+            cleanup(session.userId());
+        }
+    }
+
+    private void cleanup(UUID userId) {
+        jdbcTemplate.update("DELETE FROM ingest_retry WHERE user_id = ?", userId);
+    }
+
+    private void grantL2(String token) throws Exception {
         mockMvc.perform(put("/api/v1/consent")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"level\":\"L2\"}"))
                 .andExpect(status().isOk());
+    }
 
-        // 2) 没有来源状态时允许回调（视为首次接入）
-        mockMvc.perform(post("/api/v1/ingest/bot/qq")
-                        .header("Authorization", "Bearer " + token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"post_type":"message","message_type":"group","message_id":"qq-online-1",
-                                 "group_id":"g-1","user_id":"u-1","raw_message":"[CQ:at,qq=1] 明天下午三点前取快递"}
-                                """))
-                .andExpect(status().isOk());
-
-        // 3) 手动置在线，然后把心跳回拨到窗口之外
+    private void putOnline(String token, boolean online) throws Exception {
         mockMvc.perform(put("/api/v1/ingest/sources/QQ/status")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"online\":true,\"note\":\"test\"}"))
+                        .content("{\"online\":" + online + ",\"note\":\"test\"}"))
                 .andExpect(status().isOk());
-        assertThat(qqStatus(token)).isEqualTo("ONLINE");
+    }
 
-        jdbcTemplate.update(
-                "UPDATE ingest_source_state SET last_heartbeat_at = now() - interval '10 minutes' "
-                        + "WHERE user_id = ? AND source_id = 'QQ'", userId);
-
-        // 4) 读接口应判为离线
-        assertThat(qqStatus(token)).isEqualTo("OFFLINE");
-
-        // 5) 机器人回调应返回 E1004（HTTP 200 + 业务错误码）
+    private void assertCallbackCode(String token, String messageId, String expectedCode) throws Exception {
         MvcResult res = mockMvc.perform(post("/api/v1/ingest/bot/qq")
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"post_type":"message","message_type":"group","message_id":"qq-online-2",
-                                 "group_id":"g-1","user_id":"u-1","raw_message":"取快递"}
-                                """))
+                        .content("{\"post_type\":\"message\",\"message_type\":\"group\","
+                                + "\"message_id\":\"" + messageId + "\",\"group_id\":\"g-1\","
+                                + "\"user_id\":\"u-1\",\"raw_message\":\"明天下午三点前取快递 " + messageId + "\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());
-        assertThat(body.path("code").asString()).isEqualTo("E1004");
+        assertThat(body.path("code").asString()).isEqualTo(expectedCode);
     }
 
     private String qqStatus(String token) throws Exception {
@@ -130,7 +164,6 @@ class QqOnlineStateIntegrationTest {
         JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
         String accessToken = data.path("accessToken").asString();
 
-        // 登录返回的是令牌对，userId 需另取
         MvcResult meRes = mockMvc.perform(get("/api/v1/auth/me")
                         .header("Authorization", "Bearer " + accessToken))
                 .andExpect(status().isOk())

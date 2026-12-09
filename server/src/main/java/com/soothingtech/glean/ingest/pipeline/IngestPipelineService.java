@@ -88,9 +88,13 @@ public class IngestPipelineService {
         consentFacade.atLeast(userId, sourceId.requiredConsent());
 
         // 2. 机器人适配器在线状态校验（离线按 5.8.1 返回 HTTP 200 + E1004）
+        //    注意：这里只认「显式离线」（人工置离线/适配器断开）。心跳过期不拦消息——
+        //    一条已经通过鉴权送到这里的回调，本身就是存活证明；若按心跳超时拦下，
+        //    微信与 QQ-HTTP 这类没有心跳生产者的来源会在空闲 90 秒后永久 E1004，
+        //    且重试走同一门禁，消息最终 DEAD。过期只影响 GET /sources 的展示判定。
         IngestSourceStateEntity sourceState = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId)
                 .orElse(null);
-        if (sourceId.isBot() && sourceState != null && !sourceState.isOnlineNow()) {
+        if (sourceId.isBot() && sourceState != null && !sourceState.isOnline()) {
             countMetric(sourceId, "bot_offline");
             throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200, "机器人已离线，可手动投递");
         }

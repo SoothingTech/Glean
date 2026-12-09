@@ -46,6 +46,26 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         log.info("OneBot 反向 WS 已连接 userId={} sessionId={}", principal.userId(), session.getId());
+        markSource(principal.userId(), true, "反向 WS 已连接");
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        AuthPrincipal principal = extractPrincipal(session);
+        if (principal == null) {
+            return;
+        }
+        log.info("OneBot 反向 WS 已断开 userId={} status={}", principal.userId(), status);
+        markSource(principal.userId(), false, "反向 WS 已断开");
+    }
+
+    private void markSource(java.util.UUID userId, boolean online, String note) {
+        try {
+            ingestService.updateSourceStatus(userId, SourceType.QQ, online, note);
+        } catch (RuntimeException e) {
+            // 授权不足或状态写入失败不应影响连接本身
+            log.warn("更新 QQ 来源状态失败 userId={} online={}", userId, online, e);
+        }
     }
 
     @Override

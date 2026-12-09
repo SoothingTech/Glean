@@ -20,7 +20,11 @@ public class WebSocketConfig implements WebSocketConfigurer {
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+        String configured = properties.getBot().getAllowedOrigins();
+        String[] origins = (configured == null || configured.isBlank())
+                ? new String[]{"*"}
+                : configured.split("\\s*,\\s*");
         registry.addHandler(oneBotWebSocketHandler, "/ws/onebot")
-                .setAllowedOrigins(properties.getBot().getAllowedOrigins());
+                .setAllowedOrigins(origins);
     }
 }
