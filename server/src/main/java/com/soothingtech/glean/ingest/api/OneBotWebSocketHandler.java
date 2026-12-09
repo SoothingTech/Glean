@@ -29,16 +29,19 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(OneBotWebSocketHandler.class);
 
+    /** 会话属性键：建立连接时记住 userId，保证 close 时一定取得回 */
+    private static final String ATTR_USER_ID = "glean.onebot.userId";
+
     private final IngestApplicationService ingestService;
     private final ObjectMapper objectMapper;
+    private final LiveSessionRegistry sessionRegistry;
 
-    /** userId -> 该用户当前存活的 WS 会话 id；用于避免「旧会话关闭把新会话置离线」 */
-    private final java.util.concurrent.ConcurrentMap<java.util.UUID, java.util.Set<String>> liveSessions =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    public OneBotWebSocketHandler(IngestApplicationService ingestService, ObjectMapper objectMapper) {
+    public OneBotWebSocketHandler(IngestApplicationService ingestService,
+                                  ObjectMapper objectMapper,
+                                  LiveSessionRegistry sessionRegistry) {
         this.ingestService = ingestService;
         this.objectMapper = objectMapper;
+        this.sessionRegistry = sessionRegistry;
     }
 
     @Override
@@ -50,47 +53,30 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         log.info("OneBot 反向 WS 已连接 userId={} sessionId={}", principal.userId(), session.getId());
-        if (registerSession(principal.userId(), session.getId())) {
+        session.getAttributes().put(ATTR_USER_ID, principal.userId());
+        if (sessionRegistry.register(principal.userId(), session.getId())) {
             markSource(principal.userId(), true, "反向 WS 已连接");
         }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        AuthPrincipal principal = extractPrincipal(session);
-        if (principal == null) {
+        // 优先用建立连接时记下的 userId：关闭阶段 session.getPrincipal() 未必还在
+        Object attr = session.getAttributes().get(ATTR_USER_ID);
+        java.util.UUID userId = attr instanceof java.util.UUID id
+                ? id
+                : (extractPrincipal(session) == null ? null : extractPrincipal(session).userId());
+        if (userId == null) {
+            log.warn("OneBot 反向 WS 断开但无法确认用户，跳过状态更新 sessionId={}", session.getId());
             return;
         }
-        log.info("OneBot 反向 WS 已断开 userId={} status={}", principal.userId(), status);
-        if (unregisterSession(principal.userId(), session.getId())) {
-            markSource(principal.userId(), false, "反向 WS 已断开");
+        log.info("OneBot 反向 WS 已断开 userId={} status={}", userId, status);
+        if (sessionRegistry.unregister(userId, session.getId())) {
+            markSource(userId, false, "反向 WS 已断开");
         }
     }
 
-    /** @return true 表示这是该用户的第一个存活会话 */
-    private boolean registerSession(java.util.UUID userId, String sessionId) {
-        java.util.Set<String> set = liveSessions.computeIfAbsent(userId, k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
-        synchronized (set) {
-            set.add(sessionId);
-            return set.size() == 1;
-        }
-    }
 
-    /** @return true 表示该用户名下已无存活会话 */
-    private boolean unregisterSession(java.util.UUID userId, String sessionId) {
-        java.util.Set<String> set = liveSessions.get(userId);
-        if (set == null) {
-            return true;
-        }
-        synchronized (set) {
-            set.remove(sessionId);
-            if (!set.isEmpty()) {
-                return false;
-            }
-        }
-        liveSessions.remove(userId, set);
-        return true;
-    }
 
     private void markSource(java.util.UUID userId, boolean connected, String note) {
         try {
