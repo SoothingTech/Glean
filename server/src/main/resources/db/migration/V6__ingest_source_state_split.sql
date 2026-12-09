@@ -1,4 +1,4 @@
--- V5 拆分 ingest_source_state.online：
+-- V6 拆分 ingest_source_state.online：
 --   enabled      授权授予 + 人工开关，仅用于门禁（E1004）
 --   connected_at 最近一次真实连接/心跳，仅用于展示（CONNECTED / READY）
 -- 历史数据：原 online 即「是否启用」，原 last_heartbeat_at 即最近连接时间
