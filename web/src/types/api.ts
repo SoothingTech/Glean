@@ -209,3 +209,15 @@ export interface RetryItemView {
   nextRetryAt: string
   createdAt: string
 }
+
+/** 排程方案（GET /api/v1/plans） */
+export interface PlanItem {
+  id: string
+  taskId: string
+  title: string | null
+  start: string
+  end: string
+  reason: string | null
+  solver: string
+  version: number
+}
