@@ -93,6 +93,35 @@ class ReminderIntegrationTest {
         cleanup();
     }
 
+    /** 回归：改期生成新方案时，旧方案的 ARMED 提醒必须被取消，否则同一任务会提醒两次 */
+    @Test
+    void movingPlanCancelsPreviousReminder() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(10);
+        seedTask(s.userId(), "改期取消旧提醒", day, day.plusHours(1));
+
+        JsonNode plan = replan(s).get(0);
+        Integer armedBefore = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM reminder WHERE state = 'ARMED'", Integer.class);
+        assertThat(armedBefore).isEqualTo(1);
+
+        OffsetDateTime newStart = day.plusHours(4);
+        mockMvc.perform(post("/api/v1/plans/" + plan.path("id").asString() + "/move")
+                        .param("start", newStart.toString())
+                        .param("end", newStart.plusMinutes(10).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(plan.path("version").asInt())))
+                .andExpect(status().isOk());
+
+        Integer armedAfter = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM reminder WHERE state = 'ARMED'", Integer.class);
+        Integer cancelled = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM reminder WHERE state = 'CANCELLED'", Integer.class);
+        assertThat(armedAfter).isEqualTo(1);   // 只剩新方案那一条
+        assertThat(cancelled).isEqualTo(1);    // 旧的那条被取消
+        cleanup();
+    }
+
     @Test
     void dueReminderIsDeliveredAndRemovedFromQueue() throws Exception {
         Session s = newSession();

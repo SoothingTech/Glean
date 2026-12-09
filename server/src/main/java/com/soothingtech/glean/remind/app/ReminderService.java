@@ -53,10 +53,15 @@ public class ReminderService {
         this.consentFacade = consentFacade;
     }
 
-    /** 方案生成/改期后注册触发器；同一方案重复注册会先取消旧提醒，避免叠加 */
+    /**
+     * 方案生成/改期后注册触发器。
+     *
+     * <p><b>按 taskId 取消旧提醒</b>：改期会生成新的 planId，若只按 planId 取消，
+     * 上一版方案的提醒会留在队列里，用户会收到两次提醒（实测于 #46 联调）。
+     */
     @Transactional
     public Reminder register(UUID userId, UUID planId, UUID taskId, OffsetDateTime planStart) {
-        repository.findByPlanIdIn(List.of(planId)).stream()
+        repository.findByUserIdAndTaskIdOrderByTriggerAtAsc(userId, taskId).stream()
                 .filter(r -> Reminder.STATE_ARMED.equals(r.getState()))
                 .forEach(Reminder::cancel);
 
