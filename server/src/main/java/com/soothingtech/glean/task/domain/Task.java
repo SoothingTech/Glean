@@ -115,6 +115,21 @@ public class Task {
         return TaskType.fromDbValue(typeDb);
     }
 
+    /** 编辑标题（PATCH 用）；长度校验由调用方负责 */
+    public void setTitle(String title) {
+        this.title = title;
+        touch();
+    }
+
+    /**
+     * 撤销用：按修订记录把状态直接还原，<b>不经</b>迁移校验。
+     * 撤销是受控回滚，反向迁移（如 CONFIRMED → CANDIDATE）本身并不在状态机的正向转移表里。
+     */
+    public void restoreStatus(TaskStatus status) {
+        this.status = status;
+        touch();
+    }
+
     public void setType(TaskType type) {
         this.typeDb = type == null ? null : type.dbValue();
         touch();

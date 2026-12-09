@@ -1,0 +1,211 @@
+package com.soothingtech.glean.task.app;
+
+import com.soothingtech.glean.account.domain.ConsentLevel;
+import com.soothingtech.glean.account.facade.ConsentFacade;
+import com.soothingtech.glean.common.BizException;
+import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.task.api.dto.TaskDetailView;
+import com.soothingtech.glean.task.api.dto.UpdateTaskRequest;
+import com.soothingtech.glean.task.domain.Task;
+import com.soothingtech.glean.task.domain.TaskRepository;
+import com.soothingtech.glean.task.domain.TaskRevision;
+import com.soothingtech.glean.task.domain.TaskRevisionRepository;
+import com.soothingtech.glean.task.domain.TaskStatus;
+import com.soothingtech.glean.task.domain.TaskType;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * 任务写路径（#34）：编辑、确认、完成、取消、撤销。
+ *
+ * <p>约定：
+ * <ul>
+ *   <li>所有写操作都要求 L1 授权（与读侧一致，入口处校验）</li>
+ *   <li>携带 {@code If-Match} 版本号；不一致抛 E5003，避免静默覆盖</li>
+ *   <li>状态迁移只能走 {@link Task#changeStatus(TaskStatus)}，非法迁移抛 E2006</li>
+ *   <li>每次写入都落一条 {@code task_revision}，撤销据此回滚</li>
+ * </ul>
+ */
+@Service
+public class TaskWriteService {
+
+    /** 撤销时间窗（5.7.3.4：5 分钟内有效） */
+    private static final Duration UNDO_WINDOW = Duration.ofMinutes(5);
+    private static final int TITLE_MAX = 60;
+
+    private final TaskRepository taskRepository;
+    private final TaskRevisionRepository revisionRepository;
+    private final TaskQueryService queryService;
+    private final ConsentFacade consentFacade;
+
+    public TaskWriteService(TaskRepository taskRepository,
+                            TaskRevisionRepository revisionRepository,
+                            TaskQueryService queryService,
+                            ConsentFacade consentFacade) {
+        this.taskRepository = taskRepository;
+        this.revisionRepository = revisionRepository;
+        this.queryService = queryService;
+        this.consentFacade = consentFacade;
+    }
+
+    @Transactional
+    public TaskDetailView update(UUID userId, UUID taskId, Integer expectedVersion, UpdateTaskRequest request) {
+        requireWritable(userId);
+        Task task = load(userId, taskId);
+        checkVersion(task, expectedVersion);
+        Map<String, Object> before = snapshot(task);
+
+        if (request.title() != null) {
+            String title = request.title().trim();
+            if (title.isEmpty() || title.length() > TITLE_MAX) {
+                throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400,
+                        "标题长度需在 1.." + TITLE_MAX + " 之间");
+            }
+            task.setTitle(title);
+        }
+        if (request.type() != null) {
+            task.setType(parseType(request.type()));
+        }
+        if (request.windowStart() != null) {
+            task.setWindowStart(request.windowStart());
+        }
+        if (request.windowEnd() != null) {
+            task.setWindowEnd(request.windowEnd());
+        }
+        if (request.deadline() != null) {
+            task.setDeadline(request.deadline());
+        }
+        if (request.placeId() != null) {
+            task.setPlaceId(request.placeId());
+        }
+
+        ensureWindowOrder(task);
+        Task saved = taskRepository.save(task);
+        record(saved, TaskRevision.ACTION_UPDATED, before);
+        return queryService.detail(userId, taskId);
+    }
+
+    @Transactional
+    public TaskDetailView confirm(UUID userId, UUID taskId, Integer expectedVersion) {
+        return transition(userId, taskId, expectedVersion, TaskStatus.CONFIRMED,
+                TaskRevision.ACTION_CONFIRMED);
+    }
+
+    @Transactional
+    public TaskDetailView done(UUID userId, UUID taskId, Integer expectedVersion) {
+        return transition(userId, taskId, expectedVersion, TaskStatus.DONE,
+                TaskRevision.ACTION_DONE);
+    }
+
+    @Transactional
+    public TaskDetailView cancel(UUID userId, UUID taskId, Integer expectedVersion) {
+        return transition(userId, taskId, expectedVersion, TaskStatus.CANCELLED,
+                TaskRevision.ACTION_CANCELLED);
+    }
+
+    /**
+     * 撤销最近一次写入：时间窗内把状态还原到修订记录里的 before。
+     * 已撤销过（最后一次就是 UNDONE）或超时都拒绝，避免连锁回滚。
+     */
+    @Transactional
+    public TaskDetailView undo(UUID userId, UUID taskId) {
+        requireWritable(userId);
+        Task task = load(userId, taskId);
+        TaskRevision last = revisionRepository
+                .findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, 1))
+                .stream().findFirst()
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "没有可撤销的变更"));
+
+        if (TaskRevision.ACTION_UNDONE.equals(last.getAction())) {
+            throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "最近一次变更已被撤销");
+        }
+        if (last.getCreatedAt() == null
+                || last.getCreatedAt().plus(UNDO_WINDOW).isBefore(OffsetDateTime.now())) {
+            throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "撤销窗口已过（5 分钟）");
+        }
+
+        TaskStatus previous = TaskStatus.fromCode(String.valueOf(last.getBefore().get("status")));
+        if (previous == null) {
+            throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "该变更不可撤销");
+        }
+
+        Map<String, Object> before = snapshot(task);
+        task.restoreStatus(previous);
+        Task saved = taskRepository.save(task);
+        record(saved, TaskRevision.ACTION_UNDONE, before);
+        return queryService.detail(userId, taskId);
+    }
+
+    private TaskDetailView transition(UUID userId, UUID taskId, Integer expectedVersion,
+                                       TaskStatus target, String action) {
+        requireWritable(userId);
+        Task task = load(userId, taskId);
+        checkVersion(task, expectedVersion);
+
+        // 同状态幂等：重复确认/完成不报错，也不写修订
+        if (task.getStatus() == target) {
+            return queryService.detail(userId, taskId);
+        }
+
+        Map<String, Object> before = snapshot(task);
+        task.changeStatus(target);   // 非法迁移抛 E2006
+        Task saved = taskRepository.save(task);
+        record(saved, action, before);
+        return queryService.detail(userId, taskId);
+    }
+
+    private Task load(UUID userId, UUID taskId) {
+        return taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
+    }
+
+    private void checkVersion(Task task, Integer expectedVersion) {
+        if (expectedVersion != null && expectedVersion != task.getVersion()) {
+            throw new BizException(ErrorCodes.VERSION_CONFLICT, 409,
+                    "版本冲突：期望 " + expectedVersion + "，实际 " + task.getVersion());
+        }
+    }
+
+    private static TaskType parseType(String raw) {
+        try {
+            return TaskType.fromCode(raw.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (RuntimeException e) {
+            throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400, "未知任务类型：" + raw);
+        }
+    }
+
+    private static void ensureWindowOrder(Task task) {
+        if (task.getWindowStart() != null && task.getWindowEnd() != null
+                && task.getWindowEnd().isBefore(task.getWindowStart())) {
+            throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400, "结束时间不能早于开始时间");
+        }
+    }
+
+    private void record(Task task, String action, Map<String, Object> before) {
+        revisionRepository.save(new TaskRevision(
+                task.getId(), task.getVersion(), action, before, snapshot(task), null));
+    }
+
+    private static Map<String, Object> snapshot(Task task) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("status", task.getStatus().code());
+        map.put("title", task.getTitle());
+        map.put("type", task.getType() == null ? null : task.getType().code());
+        map.put("version", task.getVersion());
+        map.put("windowStart", task.getWindowStart() == null ? null : task.getWindowStart().toString());
+        map.put("windowEnd", task.getWindowEnd() == null ? null : task.getWindowEnd().toString());
+        map.put("deadline", task.getDeadline() == null ? null : task.getDeadline().toString());
+        return map;
+    }
+
+    private void requireWritable(UUID userId) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+    }
+}

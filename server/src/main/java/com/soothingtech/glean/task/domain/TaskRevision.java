@@ -18,6 +18,11 @@ import java.util.UUID;
 public class TaskRevision {
 
     public static final String ACTION_CREATED = "CREATED";
+    public static final String ACTION_UPDATED = "UPDATED";
+    public static final String ACTION_CONFIRMED = "CONFIRMED";
+    public static final String ACTION_DONE = "DONE";
+    public static final String ACTION_CANCELLED = "CANCELLED";
+    public static final String ACTION_UNDONE = "UNDONE";
 
     @Id
     @Column(name = "id", nullable = false)
