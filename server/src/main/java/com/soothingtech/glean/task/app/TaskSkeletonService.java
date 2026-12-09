@@ -10,7 +10,10 @@ import com.soothingtech.glean.task.domain.TaskRevision;
 import com.soothingtech.glean.task.domain.TaskRevisionRepository;
 import com.soothingtech.glean.task.domain.TaskStatus;
 import com.soothingtech.glean.task.domain.TaskType;
+import com.soothingtech.glean.task.config.ExtractionProperties;
 import com.soothingtech.glean.task.extract.Draft;
+import com.soothingtech.glean.task.extract.ExtractionGateway;
+import com.soothingtech.glean.task.extract.ExtractionMerger;
 import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
 import com.soothingtech.glean.task.extract.EvidenceSpan;
 import com.soothingtech.glean.task.extract.RuleExtractor;
@@ -57,17 +60,24 @@ public class TaskSkeletonService {
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
     private final RuleExtractor ruleExtractor;
+    /** #35：模型抽取网关（未接入实际模型时是桩实现，永远返回 empty） */
+    private final ExtractionGateway extractionGateway;
+    private final ExtractionProperties extractionProperties;
 
     public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
                                ConsentFacade consentFacade,
-                               RuleExtractor ruleExtractor) {
+                               RuleExtractor ruleExtractor,
+                               ExtractionGateway extractionGateway,
+                               ExtractionProperties extractionProperties) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
         this.ruleExtractor = ruleExtractor;
+        this.extractionGateway = extractionGateway;
+        this.extractionProperties = extractionProperties;
     }
 
     /**
@@ -106,8 +116,15 @@ public class TaskSkeletonService {
         // 时间以消息捕获时间为基准，而不是 now()：补投的旧消息也要算对（#31）
         java.time.OffsetDateTime basis = fragment.get().capturedAt() != null
                 ? fragment.get().capturedAt() : capturedAt;
-        Draft draft = extractSafely(originText, basis, userId, messageId, fingerprintForLog);
+        ExtractionOutcome outcome = extractSafely(originText, basis, userId, messageId, fingerprintForLog);
+        Draft draft = outcome.draft();
         mergeEvidence(evidence, draft);
+        // #35：提示词版本与是否用到模型随证据落库，便于换词后回归对比
+        Map<String, Object> trace = new LinkedHashMap<>();
+        trace.put("rule", "rule/v1");
+        trace.put("prompt", extractionGateway.promptVersion());
+        trace.put("modelUsed", outcome.modelUsed());
+        evidence.put("extractTrace", trace);
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
@@ -142,18 +159,46 @@ public class TaskSkeletonService {
      * 抽取永不让任务丢失：识别不出、词典不可用、证据区间异常，一律降级。
      * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
      */
-    private Draft extractSafely(String originText, java.time.OffsetDateTime capturedAt,
+    private ExtractionOutcome extractSafely(String originText, java.time.OffsetDateTime capturedAt,
                                UUID userId, UUID messageId, String fingerprint) {
+        Draft rule;
         try {
-            return ruleExtractor.extract(originText, capturedAt, userId);
+            rule = ruleExtractor.extract(originText, capturedAt, userId);
         } catch (EvidenceOutOfRangeException e) {
             // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
             log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
-            return Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of());
+            return new ExtractionOutcome(Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of()), false);
         } catch (RuntimeException e) {
             log.warn("抽取失败，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
-            return Draft.degraded("EXTRACT_FAILED", Map.of());
+            return new ExtractionOutcome(Draft.degraded("EXTRACT_FAILED", Map.of()), false);
         }
+
+        if (!extractionProperties.isEnabled()) {
+            return new ExtractionOutcome(rule, false);
+        }
+        try {
+            java.util.Optional<Draft> model = extractionGateway.extract(
+                    truncateForModel(originText, extractionProperties.getMaxInputChars()));
+            if (model.isEmpty()) {
+                return new ExtractionOutcome(rule, false);
+            }
+            return new ExtractionOutcome(ExtractionMerger.merge(rule, model.get()), true);
+        } catch (RuntimeException e) {
+            // 模型不可用不能让任务丢失：退回规则结果
+            log.warn("模型抽取失败，退回规则结果 messageId={} fingerprint={}", messageId, fingerprint, e);
+            return new ExtractionOutcome(rule, false);
+        }
+    }
+
+    private static String truncateForModel(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        return text.length() <= maxChars ? text : text.substring(0, maxChars);
+    }
+
+    /** 抽取结果 + 是否用到了模型（用于证据里的 extractTrace） */
+    private record ExtractionOutcome(Draft draft, boolean modelUsed) {
     }
 
     /** 把抽取结果写进 task.evidence（jsonb）：字段级区间 + 降级标记 + 分项置信度 */
