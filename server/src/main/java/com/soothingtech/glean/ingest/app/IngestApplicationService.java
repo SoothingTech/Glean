@@ -609,7 +609,7 @@ public class IngestApplicationService {
         for (SourceType type : SourceType.values()) {
             boolean authorized = level.covers(type.requiredConsent());
             IngestSourceStateEntity state = stateMap.get(type);
-            boolean online = authorized && (state == null || state.isOnline());
+            boolean online = authorized && (state == null || state.isOnlineNow());
             String status;
             String message;
             if (!authorized) {

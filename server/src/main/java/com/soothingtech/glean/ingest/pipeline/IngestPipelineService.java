@@ -90,7 +90,7 @@ public class IngestPipelineService {
         // 2. 机器人适配器在线状态校验（离线按 5.8.1 返回 HTTP 200 + E1004）
         IngestSourceStateEntity sourceState = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId)
                 .orElse(null);
-        if (sourceId.isBot() && sourceState != null && !sourceState.isOnline()) {
+        if (sourceId.isBot() && sourceState != null && !sourceState.isOnlineNow()) {
             countMetric(sourceId, "bot_offline");
             throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200, "机器人已离线，可手动投递");
         }

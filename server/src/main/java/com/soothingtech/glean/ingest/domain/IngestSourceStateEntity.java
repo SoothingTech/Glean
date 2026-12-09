@@ -9,6 +9,7 @@ import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
 
 import java.io.Serializable;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
@@ -80,8 +81,37 @@ public class IngestSourceStateEntity {
         return sourceId;
     }
 
+    /**
+     * 机器人来源的心跳超时窗口：超过这个时长没有心跳即视为离线。
+     * OneBot 心跳通常 5–30 秒一次，留 3 倍余量。
+     */
+    public static final Duration ONLINE_WINDOW = Duration.ofSeconds(90);
+
+    /** 数据库里记录的原始状态，不代表此刻仍在线；对外判定请用 {@link #isOnlineNow()}。 */
     public boolean isOnline() {
         return online;
+    }
+
+    /**
+     * 按心跳时间判定「此刻是否在线」。
+     *
+     * <p>非机器人来源（手动投递、通知上报）不存在心跳概念，只看 recorded 标志；
+     * 机器人来源则要求最近一次心跳落在 {@link #ONLINE_WINDOW} 之内，
+     * 否则视为离线——这样客户端断开后无需额外定时任务即可自然降级。
+     */
+    public boolean isOnlineNow() {
+        return isOnlineAt(OffsetDateTime.now());
+    }
+
+    /** 可注入当前时间的判定，便于测试。 */
+    public boolean isOnlineAt(OffsetDateTime now) {
+        if (!online) {
+            return false;
+        }
+        if (!sourceId.isBot() || lastHeartbeatAt == null) {
+            return true;
+        }
+        return !lastHeartbeatAt.isBefore(now.minus(ONLINE_WINDOW));
     }
 
     public OffsetDateTime getLastHeartbeatAt() {

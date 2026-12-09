@@ -11,13 +11,16 @@ import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry
 public class WebSocketConfig implements WebSocketConfigurer {
 
     private final OneBotWebSocketHandler oneBotWebSocketHandler;
+    private final IngestProperties properties;
 
-    public WebSocketConfig(OneBotWebSocketHandler oneBotWebSocketHandler) {
+    public WebSocketConfig(OneBotWebSocketHandler oneBotWebSocketHandler, IngestProperties properties) {
         this.oneBotWebSocketHandler = oneBotWebSocketHandler;
+        this.properties = properties;
     }
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
-        registry.addHandler(oneBotWebSocketHandler, "/ws/onebot").setAllowedOrigins("*");
+        registry.addHandler(oneBotWebSocketHandler, "/ws/onebot")
+                .setAllowedOrigins(properties.getBot().getAllowedOrigins());
     }
 }

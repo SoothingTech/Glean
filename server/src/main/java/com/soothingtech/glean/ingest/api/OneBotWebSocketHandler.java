@@ -38,11 +38,14 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
     }
 
     @Override
-    public void afterConnectionEstablished(WebSocketSession session) {
+    public void afterConnectionEstablished(WebSocketSession session) throws IOException {
         AuthPrincipal principal = extractPrincipal(session);
-        if (principal != null) {
-            log.info("OneBot 反向 WS 已连接 userId={} sessionId={}", principal.userId(), session.getId());
+        if (principal == null) {
+            log.warn("OneBot 反向 WS 未携带有效令牌，直接关闭 sessionId={}", session.getId());
+            session.close(CloseStatus.POLICY_VIOLATION);
+            return;
         }
+        log.info("OneBot 反向 WS 已连接 userId={} sessionId={}", principal.userId(), session.getId());
     }
 
     @Override

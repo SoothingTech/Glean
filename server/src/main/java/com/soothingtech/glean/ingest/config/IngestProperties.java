@@ -121,7 +121,11 @@ public class IngestProperties {
     }
 
     public static class Bot {
+        /** 回调共享密钥；留空表示不校验（仅限本地开发） */
         private String webhookSecret = "";
+
+        /** 反向 WebSocket 允许的来源；生产应收敛为具体域名，开发可留 * */
+        private String allowedOrigins = "*";
 
         public String getWebhookSecret() {
             return webhookSecret;
@@ -129,6 +133,14 @@ public class IngestProperties {
 
         public void setWebhookSecret(String webhookSecret) {
             this.webhookSecret = webhookSecret;
+        }
+
+        public String getAllowedOrigins() {
+            return allowedOrigins;
+        }
+
+        public void setAllowedOrigins(String allowedOrigins) {
+            this.allowedOrigins = allowedOrigins;
         }
     }
 }
