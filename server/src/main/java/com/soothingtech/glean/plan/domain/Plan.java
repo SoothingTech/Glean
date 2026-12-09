@@ -50,6 +50,12 @@ public class Plan {
 
     public Plan(UUID userId, UUID taskId, OffsetDateTime startAt, OffsetDateTime endAt,
                 String reason, String solver) {
+        this(userId, taskId, startAt, endAt, reason, solver, 0);
+    }
+
+    /** 改期产生新版本：保留 version 递增，配合 superseded_by 形成历史链 */
+    public Plan(UUID userId, UUID taskId, OffsetDateTime startAt, OffsetDateTime endAt,
+                String reason, String solver, int version) {
         this.id = UUID.randomUUID();
         this.userId = userId;
         this.taskId = taskId;
@@ -57,7 +63,7 @@ public class Plan {
         this.endAt = endAt;
         this.reason = reason;
         this.solver = solver;
-        this.version = 0;
+        this.version = version;
         this.createdAt = OffsetDateTime.now();
     }
 

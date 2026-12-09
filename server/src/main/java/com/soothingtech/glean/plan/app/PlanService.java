@@ -123,6 +123,40 @@ public class PlanService {
                 .toList();
     }
 
+    /**
+     * 改期（#45）：把当前方案移到新时段，旧行标记被取代，版本号 +1。
+     *
+     * <p>用 {@code If-Match} 版本号做乐观锁：不一致直接 409，不静默覆盖。
+     */
+    @Transactional
+    public PlanView move(UUID userId, UUID planId, Integer expectedVersion,
+                         String startRaw, String endRaw) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        OffsetDateTime start = parse(startRaw, "start");
+        OffsetDateTime end = parse(endRaw, "end");
+        if (!end.isAfter(start)) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "结束时间必须晚于开始时间");
+        }
+
+        Plan current = planRepository.findByIdAndUserIdAndSupersededByIsNull(planId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "方案不存在或已被取代"));
+        if (expectedVersion != null && expectedVersion != current.getVersion()) {
+            throw new BizException(ErrorCodes.VERSION_CONFLICT, 409,
+                    "版本冲突：期望 " + expectedVersion + "，实际 " + current.getVersion());
+        }
+
+        Plan next = new Plan(userId, current.getTaskId(), start, end,
+                "因为手动改期，所以安排在 " + start.toLocalDate() + " "
+                        + start.toLocalTime().toString().substring(0, 5) + " 处理",
+                current.getSolver(), current.getVersion() + 1);
+        current.supersede(next.getId());
+        planRepository.saveAndFlush(current);   // 先让旧行离开「当前」，再插新行（外键延迟校验）
+        planRepository.save(next);
+
+        String title = taskQueryFacade.byId(userId, next.getTaskId()).map(TaskView::title).orElse(null);
+        return toView(next, title);
+    }
+
     private PlanView toView(Plan plan, String title) {
         return new PlanView(plan.getId(), plan.getTaskId(), title,
                 plan.getStartAt(), plan.getEndAt(), plan.getReason(), plan.getSolver(), plan.getVersion());

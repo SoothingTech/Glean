@@ -15,4 +15,6 @@ public interface PlanRepository extends JpaRepository<Plan, UUID> {
             UUID userId, OffsetDateTime to, OffsetDateTime from);
 
     Optional<Plan> findByTaskIdAndSupersededByIsNull(UUID taskId);
+
+    Optional<Plan> findByIdAndUserIdAndSupersededByIsNull(UUID id, UUID userId);
 }

@@ -131,6 +131,57 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    @Test
+    void moveCreatesNewVersionAndKeepsHistory() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "改期用例", day, day.plusHours(3), "CONFIRMED");
+        JsonNode plan = replan(s).get(0);
+        int version = plan.path("version").asInt();
+
+        OffsetDateTime newStart = day.plusHours(5);
+        OffsetDateTime newEnd = newStart.plusMinutes(10);
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/" + plan.path("id").asString() + "/move")
+                        .param("start", newStart.toString())
+                        .param("end", newEnd.toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(version)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode moved = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+
+        assertThat(moved.path("version").asInt()).isEqualTo(version + 1);
+        assertThat(OffsetDateTime.parse(moved.path("start").asString())).isEqualTo(newStart);
+        assertThat(moved.path("reason").asString()).contains("手动改期");
+
+        Integer current = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NULL", Integer.class, task);
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task);
+        assertThat(current).isEqualTo(1);
+        assertThat(total).isEqualTo(2);
+        cleanup();
+    }
+
+    @Test
+    void moveWithStaleVersionIsRejected() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        seedTask(s.userId(), "版本冲突用例", day, day.plusHours(3), "CONFIRMED");
+        JsonNode plan = replan(s).get(0);
+
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/" + plan.path("id").asString() + "/move")
+                        .param("start", day.plusHours(4).toString())
+                        .param("end", day.plusHours(4).plusMinutes(10).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", "99"))
+                .andReturn();
+        assertThat(res.getResponse().getStatus()).isEqualTo(409);
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString()).path("code").asString())
+                .isEqualTo("E5003");
+        cleanup();
+    }
+
     private boolean overlaps(JsonNode left, JsonNode right) {
         OffsetDateTime ls = OffsetDateTime.parse(left.path("start").asString());
         OffsetDateTime le = OffsetDateTime.parse(left.path("end").asString());
