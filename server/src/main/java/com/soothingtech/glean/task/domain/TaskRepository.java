@@ -17,4 +17,7 @@ public interface TaskRepository extends JpaRepository<Task, UUID>, JpaSpecificat
     long countByUserId(UUID userId);
 
     List<Task> findByUserIdAndStatusOrderByCreatedAtDesc(UUID userId, TaskStatus status, Pageable pageable);
+
+    /** 导出用：按用户取最近任务 */
+    List<Task> findByUserIdOrderByCreatedAtDesc(UUID userId, Pageable pageable);
 }
