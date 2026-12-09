@@ -119,6 +119,48 @@ class TaskRevisionsIntegrationTest {
         assertThat(objectMapper.readTree(body).path("code").asString()).isEqualTo("E9001");
     }
 
+    /** 游标翻页：before 只返回更早的版本，可逐页看完历史 */
+    @Test
+    void beforeCursorPagesThroughHistory() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "翻页用例");
+        for (int v = 0; v < 5; v++) {
+            seedRevision(taskId, v, "UPDATED", "{\"status\":\"CONFIRMED\"}");
+        }
+
+        MvcResult page1 = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .param("limit", "2")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var items1 = objectMapper.readTree(page1.getResponse().getContentAsString()).path("data");
+        assertThat(items1.size()).isEqualTo(2);
+        assertThat(items1.get(0).path("version").asInt()).isEqualTo(4);
+        assertThat(items1.get(1).path("version").asInt()).isEqualTo(3);
+
+        // 用最后一条的版本号继续往前翻
+        MvcResult page2 = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .param("limit", "2")
+                        .param("before", "3")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var items2 = objectMapper.readTree(page2.getResponse().getContentAsString()).path("data");
+        assertThat(items2.size()).isEqualTo(2);
+        assertThat(items2.get(0).path("version").asInt()).isEqualTo(2);
+        assertThat(items2.get(1).path("version").asInt()).isEqualTo(1);
+
+        MvcResult page3 = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .param("limit", "2")
+                        .param("before", "1")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var items3 = objectMapper.readTree(page3.getResponse().getContentAsString()).path("data");
+        assertThat(items3.size()).isEqualTo(1);
+        assertThat(items3.get(0).path("version").asInt()).isZero();
+    }
+
     @Test
     void otherUsersTaskReturnsNotFound() throws Exception {
         Session owner = newSession();

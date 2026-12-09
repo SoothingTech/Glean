@@ -45,8 +45,9 @@ public class TaskController {
     public ApiResponse<java.util.List<com.soothingtech.glean.task.api.dto.TaskRevisionView>> revisions(
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") UUID id,
-            @RequestParam(value = "limit", required = false) Integer limit) {
-        return ApiResponse.ok(service.revisions(principal.userId(), id, limit));
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "before", required = false) Integer before) {
+        return ApiResponse.ok(service.revisions(principal.userId(), id, limit, before));
     }
 
     /** 任务详情，含 source.text 原文 */

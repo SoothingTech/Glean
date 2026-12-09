@@ -252,13 +252,17 @@ public class TaskQueryService implements TaskQueryFacade {
      * @param limit 1..50，默认 20
      */
     @Transactional(readOnly = true)
-    public List<TaskRevisionView> revisions(UUID userId, UUID taskId, Integer limit) {
+    public List<TaskRevisionView> revisions(UUID userId, UUID taskId, Integer limit, Integer beforeVersion) {
         consentFacade.atLeast(userId, ConsentLevel.L1);
         taskRepository.findByIdAndUserId(taskId, userId)
                 .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
         // 与 /tasks 一致：null 或 <=0 取默认值，超上限封顶
         int size = limit == null || limit <= 0 ? DEFAULT_REVISION_LIMIT : Math.min(MAX_REVISION_LIMIT, limit);
-        return revisionRepository.findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, size))
+        List<com.soothingtech.glean.task.domain.TaskRevision> rows = beforeVersion == null
+                ? revisionRepository.findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, size))
+                : revisionRepository.findByTaskIdAndVersionLessThanOrderByVersionDesc(
+                        taskId, beforeVersion, PageRequest.of(0, size));
+        return rows
                 .stream()
                 .map(revision -> new TaskRevisionView(
                         revision.getId(),
