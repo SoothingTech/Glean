@@ -9,6 +9,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -26,11 +29,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 三档分流端到端（#33）：高置信直接入库、低置信静默候选，
- * 且落库状态必须与「置信度 + 阈值」一致。
+ * 三档分流（#33）：高置信但**缺时间**→ 待确认；无法识别 → 静默候选。
+ *
+ * <p>默认 {@code require-time-for-auto-confirm=true}：没有时间的任务排不进日程，
+ * 不应自动进 CONFIRMED。自动入库路径见 {@link TaskAutoConfirmIntegrationTest}。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 class TaskTriageIntegrationTest {
+
+    @DynamicPropertySource
+    static void isolate(DynamicPropertyRegistry registry) {
+        TestSuiteIsolation.register(registry);
+    }
 
     @Autowired
     private WebApplicationContext wac;
@@ -54,14 +65,13 @@ class TaskTriageIntegrationTest {
     }
 
     @Test
-    void confidentTextLandsConfirmed() throws Exception {
+    void confidentButUntimedTextWaitsForConfirmation() throws Exception {
         Session s = newSession();
         Map<String, Object> row = create("明天下午三点前把快递取了", s.userId());
 
-        double conf = ((Number) row.get("confidence")).doubleValue();
-        String status = (String) row.get("status");
-        assertThat(conf).isGreaterThanOrEqualTo(0.85);
-        assertThat(status).isEqualTo(TaskStatus.CONFIRMED.name());
+        // 词典精确命中 + 标题完整 → 1.00；但缺 c_time，按默认策略停在待确认
+        assertThat(((Number) row.get("confidence")).doubleValue()).isEqualTo(1.00);
+        assertThat((String) row.get("status")).isEqualTo(TaskStatus.PENDING_CONFIRM.name());
     }
 
     @Test
@@ -69,10 +79,8 @@ class TaskTriageIntegrationTest {
         Session s = newSession();
         Map<String, Object> row = create("今天天气不错", s.userId());
 
-        double conf = ((Number) row.get("confidence")).doubleValue();
-        String status = (String) row.get("status");
-        assertThat(conf).isLessThan(0.60);
-        assertThat(status).isEqualTo(TaskStatus.CANDIDATE.name());
+        assertThat(((Number) row.get("confidence")).doubleValue()).isZero();
+        assertThat((String) row.get("status")).isEqualTo(TaskStatus.CANDIDATE.name());
     }
 
     private Map<String, Object> create(String text, UUID userId) {

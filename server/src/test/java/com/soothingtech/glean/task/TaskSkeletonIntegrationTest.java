@@ -154,15 +154,15 @@ class TaskSkeletonIntegrationTest {
         }
         assertThat(found).as("列表应包含刚建的任务").isNotNull();
         assertThat(found.path("sourceMessageId").asString()).isEqualTo(messageId.toString());
-        // #33 起状态由「置信度 + 阈值」决定，不再是固定 CANDIDATE：
-        // 断言落库状态与置信度一致（0.85 / 0.60 与概要设计 5.3.3 一致）
+        // #33 起状态由「置信度 + 阈值 + 是否有时时间」共同决定，本用例只校验
+        // 「是三种初始态之一、置信度在合法区间」；具体分档由 TaskTriage/*AutoConfirm 覆盖
         double confidence = found.path("confidence").asDouble();
         String status = found.path("status").asString();
         assertThat(confidence).isBetween(0.0, 1.0);
-        assertThat(status).isEqualTo(
-                confidence >= 0.85 ? TaskStatus.CONFIRMED.code()
-                        : confidence >= 0.60 ? TaskStatus.PENDING_CONFIRM.code()
-                        : TaskStatus.CANDIDATE.code());
+        assertThat(status).isIn(
+                TaskStatus.CANDIDATE.code(),
+                TaskStatus.PENDING_CONFIRM.code(),
+                TaskStatus.CONFIRMED.code());
         assertThat(found.path("title").asString()).isNotEmpty();
 
         // 5. 详情能取回来源原文

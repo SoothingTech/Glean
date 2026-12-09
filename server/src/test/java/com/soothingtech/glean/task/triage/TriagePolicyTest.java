@@ -6,26 +6,43 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** 三档阈值边界（#33）：0.85 / 0.60 的归属必须明确。 */
+/** 三档阈值与「自动入库需有时间」规则（#33）。 */
 class TriagePolicyTest {
 
-    private final TriagePolicy policy = new TriagePolicy(new TriageProperties());
+    private static TriagePolicy policy(boolean requireTime) {
+        TriageProperties properties = new TriageProperties();
+        properties.setRequireTimeForAutoConfirm(requireTime);
+        return new TriagePolicy(properties);
+    }
 
     @Test
-    void highBoundaryIsInclusive() {
-        assertThat(policy.decide(0.85)).isEqualTo(TaskStatus.CONFIRMED);
-        assertThat(policy.decide(0.849)).isEqualTo(TaskStatus.PENDING_CONFIRM);
+    void highBoundaryIsInclusiveWhenTimePresent() {
+        TriagePolicy p = policy(true);
+        assertThat(p.decide(0.85, true)).isEqualTo(TaskStatus.CONFIRMED);
+        assertThat(p.decide(0.849, true)).isEqualTo(TaskStatus.PENDING_CONFIRM);
+    }
+
+    @Test
+    void highConfidenceWithoutTimeGoesToPending() {
+        TriagePolicy p = policy(true);
+        assertThat(p.decide(1.00, false)).isEqualTo(TaskStatus.PENDING_CONFIRM);
+    }
+
+    @Test
+    void timeRequirementCanBeDisabled() {
+        TriagePolicy p = policy(false);
+        assertThat(p.decide(1.00, false)).isEqualTo(TaskStatus.CONFIRMED);
     }
 
     @Test
     void lowBoundaryIsInclusive() {
-        assertThat(policy.decide(0.60)).isEqualTo(TaskStatus.PENDING_CONFIRM);
-        assertThat(policy.decide(0.599)).isEqualTo(TaskStatus.CANDIDATE);
+        TriagePolicy p = policy(true);
+        assertThat(p.decide(0.60, false)).isEqualTo(TaskStatus.PENDING_CONFIRM);
+        assertThat(p.decide(0.599, false)).isEqualTo(TaskStatus.CANDIDATE);
     }
 
     @Test
-    void extremesMapCorrectly() {
-        assertThat(policy.decide(1.0)).isEqualTo(TaskStatus.CONFIRMED);
-        assertThat(policy.decide(0.0)).isEqualTo(TaskStatus.CANDIDATE);
+    void nanIsTreatedAsZero() {
+        assertThat(policy(true).decide(Double.NaN, true)).isEqualTo(TaskStatus.CANDIDATE);
     }
 }

@@ -14,6 +14,7 @@ import com.soothingtech.glean.task.extract.Draft;
 import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
 import com.soothingtech.glean.task.extract.EvidenceSpan;
 import com.soothingtech.glean.task.extract.RuleExtractor;
+import com.soothingtech.glean.task.config.TriageProperties;
 import com.soothingtech.glean.task.triage.ConfidenceCalculator;
 import com.soothingtech.glean.task.triage.TriagePolicy;
 import org.slf4j.Logger;
@@ -32,7 +33,8 @@ import java.util.UUID;
  * 把一条消息片段搬成一条任务，并在 #30 起接入 {@link RuleExtractor} 做规则抽取。
  *
  * <p>抽取拿得到什么就落什么：类型、标题、证据区间来自抽取结果；
- * 时间与地点仍为空（#31/#32 之前不解析）；置信度沿用 {@link #SKELETON_CONFIDENCE}（#33 再做加权）。
+ * 时间与地点仍为空（#31/#32 之前不解析）；置信度与初始状态由
+ * {@code ConfidenceCalculator} + {@code TriagePolicy} 按字段级加权算出（#33）。
  *
  * <p>表结构层面 {@code task.type} 与 {@code task.title} 都是 NOT NULL（V5__task.sql），
  * 因此"抽取未命中"不能字面留空落库，而是落一个<b>显式标记</b>：
@@ -44,9 +46,6 @@ import java.util.UUID;
  */
 @Service
 public class TaskSkeletonService {
-
-    /** 本片固定的置信度（#33 之前不参与真实计算） */
-    public static final BigDecimal SKELETON_CONFIDENCE = new BigDecimal("0.50");
 
 
     /** 抽取未命中时的占位标题：title 列 NOT NULL，用固定文案 + evidence.degraded 区分"猜的"与"没猜出来的" */
@@ -61,19 +60,22 @@ public class TaskSkeletonService {
     private final RuleExtractor ruleExtractor;
     /** #33：字段级加权置信度与三档分流 */
     private final TriagePolicy triagePolicy;
+    private final TriageProperties triageProperties;
 
     public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
                                ConsentFacade consentFacade,
                                RuleExtractor ruleExtractor,
-                               TriagePolicy triagePolicy) {
+                               TriagePolicy triagePolicy,
+                               TriageProperties triageProperties) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
         this.ruleExtractor = ruleExtractor;
         this.triagePolicy = triagePolicy;
+        this.triageProperties = triageProperties;
     }
 
     /**
@@ -117,14 +119,16 @@ public class TaskSkeletonService {
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
-        // #33：按已有分项归一化算加权置信度，再按阈值三档分流
-        // （时间/地点分项由 #31/#32 提供，接入后自动纳入，公式不变）
-        double confidenceValue = ConfidenceCalculator.calculate(draft.confidenceParts());
-        TaskStatus initialStatus = triagePolicy.decide(confidenceValue);
-        BigDecimal confidence = BigDecimal.valueOf(confidenceValue)
-                .setScale(3, java.math.RoundingMode.HALF_UP);
+        // #33：按权重表归一化算置信度（两位小数，与 numeric(3,2) 对齐），再按阈值三档分流
+        java.util.Map<String, Double> weights = triageProperties.getWeights();
+        double confidenceValue = ConfidenceCalculator.calculate(draft.confidenceParts(), weights);
+        java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(draft.confidenceParts(), weights);
+        boolean hasTime = partsUsed.contains("c_time");
+        TaskStatus initialStatus = triagePolicy.decide(confidenceValue, hasTime);
+        BigDecimal confidence = BigDecimal.valueOf(confidenceValue).setScale(2, java.math.RoundingMode.HALF_UP);
         evidence.put("confidenceTotal", confidenceValue);
-        evidence.put("confidencePartsUsed", ConfidenceCalculator.presentParts(draft.confidenceParts()));
+        evidence.put("confidencePartsUsed", partsUsed);
+        evidence.put("confidenceExplain", ConfidenceCalculator.explain(draft.confidenceParts(), weights));
 
         Task task = new Task(UUID.randomUUID(), userId, messageId,
                 title, type, confidence, initialStatus, evidence);
@@ -147,8 +151,13 @@ public class TaskSkeletonService {
             log.debug("唯一索引拦下重复任务 messageId={}，回滚交上层忽略", messageId);
             throw new DuplicateTaskException(String.valueOf(messageId), e);
         }
+        // 自动入库（CONFIRMED）的任务必须能一键撤销：把 before 写成 CANDIDATE，
+        // /tasks/{id}/undo 才能据此回滚（否则 CREATED 的 before 是空 Map，撤销会 409）
+        Map<String, Object> before = initialStatus == TaskStatus.CONFIRMED
+                ? Map.of("status", TaskStatus.CANDIDATE.code())
+                : Map.of();
         revisionRepository.save(new TaskRevision(task.getId(), task.getVersion(), TaskRevision.ACTION_CREATED,
-                Map.of(), Map.of("title", task.getTitle(), "status", task.getStatus().code()),
+                before, Map.of("title", task.getTitle(), "status", task.getStatus().code()),
                 "system:ingest"));
         return true;
     }

@@ -5,9 +5,16 @@ import com.soothingtech.glean.task.domain.TaskStatus;
 import org.springframework.stereotype.Component;
 
 /**
- * 三档分流（#33）：≥ high → 直接入库；[low, high) → 待确认；< low → 静默候选。
+ * 三档分流（#33）。
  *
- * <p>阈值来自 {@link TriageProperties}，对应需求表 5 的 0.85 / 0.60。
+ * <ul>
+ *   <li>置信度 ≥ high <b>且</b>（未要求时间，或本次确实有时间分项）→ {@link TaskStatus#CONFIRMED}</li>
+ *   <li>置信度 ≥ low（但自动入库条件不满足）→ {@link TaskStatus#PENDING_CONFIRM}</li>
+ *   <li>其余 → {@link TaskStatus#CANDIDATE}</li>
+ * </ul>
+ *
+ * <p>「要求时间」的理由：没有时间的任务排不进日程，自动确认只会制造无法排程的条目；
+ * 等 #31 时间归一化接入后，带时间的任务才会真正自动入库。
  */
 @Component
 public class TriagePolicy {
@@ -18,13 +25,15 @@ public class TriagePolicy {
         this.properties = properties;
     }
 
-    public TaskStatus decide(double confidence) {
-        if (confidence >= properties.getHigh()) {
-            return TaskStatus.CONFIRMED;        // 直接入库，可一键撤销
+    public TaskStatus decide(double confidence, boolean hasTime) {
+        double value = Double.isNaN(confidence) ? 0.0 : confidence;
+        boolean autoConfirmAllowed = !properties.isRequireTimeForAutoConfirm() || hasTime;
+        if (value >= properties.getHigh() && autoConfirmAllowed) {
+            return TaskStatus.CONFIRMED;
         }
-        if (confidence >= properties.getLow()) {
-            return TaskStatus.PENDING_CONFIRM;  // 进收件箱等待拍板
+        if (value >= properties.getLow()) {
+            return TaskStatus.PENDING_CONFIRM;
         }
-        return TaskStatus.CANDIDATE;            // 静默候选，不打扰
+        return TaskStatus.CANDIDATE;
     }
 }
