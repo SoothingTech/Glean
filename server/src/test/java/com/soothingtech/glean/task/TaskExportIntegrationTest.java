@@ -81,6 +81,39 @@ class TaskExportIntegrationTest {
         assertThat(cols[0]).isEqualTo(cols[1]);
     }
 
+    /** 公式注入：= + - @ 开头的单元格必须前置单引号（OWASP CSV Injection） */
+    @Test
+    void guardsAgainstCsvFormulaInjection() throws Exception {
+        Session s = newSession();
+        seedTask(s.userId(), "=1+1", "CONFIRMED");
+        seedTask(s.userId(), "@cmd", "CONFIRMED");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/export/tasks.csv")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String csv = res.getResponse().getContentAsString();
+        assertThat(csv).contains("'=1+1");
+        assertThat(csv).contains("'@cmd");
+        assertThat(csv).doesNotContain(",=1+1,");
+    }
+
+    /** 跨用户隔离：只导出自己的任务 */
+    @Test
+    void doesNotLeakOtherUsersTasks() throws Exception {
+        Session owner = newSession();
+        Session stranger = newSession();
+        seedTask(owner.userId(), "我的任务", "CONFIRMED");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/export/tasks.csv")
+                        .header("Authorization", "Bearer " + stranger.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String csv = res.getResponse().getContentAsString();
+        assertThat(csv).doesNotContain("我的任务");
+        assertThat(csv.replace("\uFEFF", "").split("\r\n")).hasSize(1);   // 只有表头
+    }
+
     @Test
     void filtersByStatusAndRejectsUnknown() throws Exception {
         Session s = newSession();
@@ -96,10 +129,22 @@ class TaskExportIntegrationTest {
         assertThat(csv).contains("已确认的");
         assertThat(csv).doesNotContain("候选的");
 
-        mockMvc.perform(get("/api/v1/export/tasks.csv")
+        MvcResult bad = mockMvc.perform(get("/api/v1/export/tasks.csv")
                         .param("status", "NOT_A_STATUS")
                         .header("Authorization", "Bearer " + s.accessToken()))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(objectMapper.readTree(bad.getResponse().getContentAsString()).path("code").asString())
+                .isEqualTo("E9001");
+
+        // limit<=0 与 /tasks 一致：取默认值，而不是压成 1 行
+        MvcResult zero = mockMvc.perform(get("/api/v1/export/tasks.csv")
+                        .param("limit", "0")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(zero.getResponse().getContentAsString().replace("\uFEFF", "")
+                .split("\r\n")).hasSize(3);   // 表头 + 2 条
     }
 
     private UUID seedTask(UUID userId, String title, String status) {

@@ -44,12 +44,23 @@ public class TaskExportService {
     @Transactional(readOnly = true)
     public String exportCsv(UUID userId, String status, Integer limit) {
         consentFacade.atLeast(userId, ConsentLevel.L1);
-        int size = limit == null ? DEFAULT_ROWS : Math.max(1, Math.min(MAX_ROWS, limit));
-        PageRequest page = PageRequest.of(0, size);
-        List<Task> tasks = status == null || status.isBlank()
-                ? taskRepository.findByUserIdOrderByCreatedAtDesc(userId, page)
-                : taskRepository.findByUserIdAndStatusOrderByCreatedAtDesc(
-                        userId, requireStatus(status), page);
+        // 与 /tasks 语义一致：null 或 <=0 都取默认值；超上限封顶
+        int size = limit == null || limit <= 0 ? DEFAULT_ROWS : Math.min(MAX_ROWS, limit);
+        TaskStatus statusFilter = status == null || status.isBlank() ? null : requireStatus(status);
+        // 排序带 id 次级键：同毫秒创建的记录顺序稳定，导出可复现
+        PageRequest page = PageRequest.of(0, size,
+                org.springframework.data.domain.Sort.by(
+                        org.springframework.data.domain.Sort.Order.desc("createdAt"),
+                        org.springframework.data.domain.Sort.Order.desc("id")));
+        org.springframework.data.jpa.domain.Specification<Task> spec = (root, query, cb) -> {
+            java.util.List<jakarta.persistence.criteria.Predicate> predicates = new java.util.ArrayList<>();
+            predicates.add(cb.equal(root.get("userId"), userId));
+            if (statusFilter != null) {
+                predicates.add(cb.equal(root.get("status"), statusFilter));
+            }
+            return cb.and(predicates.toArray(jakarta.persistence.criteria.Predicate[]::new));
+        };
+        List<Task> tasks = taskRepository.findAll(spec, page).getContent();
 
         StringBuilder csv = new StringBuilder("\uFEFF").append(HEADER).append("\r\n");
         for (Task task : tasks) {
@@ -70,21 +81,34 @@ public class TaskExportService {
     private static TaskStatus requireStatus(String raw) {
         TaskStatus status = TaskStatus.fromCode(raw.trim());
         if (status == null) {
+            // 与 /tasks?status=BOGUS 保持一致：参数非法走公共段 E9001，不用任务段的 E2003
             throw new com.soothingtech.glean.common.BizException(
-                    com.soothingtech.glean.common.ErrorCodes.TASK_VALIDATION_FAILED, 400,
+                    com.soothingtech.glean.common.ErrorCodes.BAD_REQUEST, 400,
                     "未知的任务状态：" + raw);
         }
         return status;
     }
 
-    /** RFC 4180：含逗号、引号、换行的字段用双引号包裹，内部引号翻倍 */
+    /**
+     * RFC 4180 转义 + CSV 公式注入防护。
+     *
+     * <p>以 `=` `+` `-` `@` `\t` `\r` 开头的单元格会被 Excel/WPS 当公式执行（OWASP CSV Injection），
+     * 这里统一前置单引号 `'`，再按需加双引号包裹。
+     */
     private static String escape(String value) {
         if (value == null || value.isEmpty()) {
             return "";
         }
-        boolean needQuote = value.indexOf(',') >= 0 || value.indexOf('"') >= 0
-                || value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0;
-        String escaped = value.replace("\"", "\"\"");
+        String safe = needsFormulaGuard(value) ? "'" + value : value;
+        boolean needQuote = safe.indexOf(',') >= 0 || safe.indexOf('"') >= 0
+                || safe.indexOf('\n') >= 0 || safe.indexOf('\r') >= 0;
+        String escaped = safe.replace("\"", "\"\"");
         return needQuote ? "\"" + escaped + "\"" : escaped;
+    }
+
+    private static boolean needsFormulaGuard(String value) {
+        char first = value.charAt(0);
+        return first == '=' || first == '+' || first == '-' || first == '@'
+                || first == '\t' || first == '\r';
     }
 }
