@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { fetchPlans, movePlan, replan } from '@/api/plans'
+import { exportPlansIcs, fetchPlans, movePlan, replan } from '@/api/plans'
 import { notifyError } from '@/api/http'
 import type { PlanItem } from '@/types/api'
 
@@ -74,6 +74,30 @@ function shiftDay(delta: number) {
   void load()
 }
 
+/** 导出当月视图区间为 .ics（后端按当前方案生成，改期后旧版本不会重复） */
+async function downloadIcs() {
+  busy.value = true
+  try {
+    const from = new Date(anchor.value)
+    const to = new Date(anchor.value)
+    to.setDate(to.getDate() + 30)
+    const blob = await exportPlansIcs(from.toISOString(), to.toISOString())
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'plans.ics'
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    ElMessage.success('已导出 .ics')
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function runReplan() {
   busy.value = true
   try {
@@ -130,6 +154,7 @@ onMounted(load)
         <el-button size="small" @click="shiftDay(-1)">前一天</el-button>
         <el-button size="small" @click="shiftDay(0)">今天</el-button>
         <el-button size="small" @click="shiftDay(1)">后一天</el-button>
+        <el-button size="small" :loading="busy" @click="downloadIcs">导出 .ics</el-button>
         <el-button size="small" type="primary" :loading="busy" @click="runReplan">重新排程</el-button>
       </div>
     </header>

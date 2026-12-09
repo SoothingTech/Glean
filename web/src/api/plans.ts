@@ -1,4 +1,4 @@
-import { api } from './http'
+import { api, apiBlob } from './http'
 import type { PlanItem } from '../types/api'
 
 /** 区间内的当前方案 */
@@ -28,4 +28,9 @@ export function movePlan(
     params: { start, end },
     headers: { 'If-Match': String(version) },
   })
+}
+/** 导出日历（ICS）：只包含当前方案，UID=plan.id，重复导出幂等 */
+export function exportPlansIcs(from: string, to: string): Promise<Blob> {
+  const query = new URLSearchParams({ from, to }).toString()
+  return apiBlob(`/export/plans.ics?${query}`)
 }
