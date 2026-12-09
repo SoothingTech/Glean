@@ -209,3 +209,65 @@ export interface RetryItemView {
   nextRetryAt: string
   createdAt: string
 }
+
+// ===== 视图聚合与任务写路径（#50 / #52 / #34）=====
+
+export interface ViewRange {
+  from: string
+  to: string
+}
+
+/** 视图统一外壳：{ kind, range, items, nextCursor } */
+export interface ViewShell<T> {
+  kind: 'card' | 'calendar' | string
+  range: ViewRange | null
+  items: T[]
+  nextCursor: string | null
+}
+
+export type TaskStatus =
+  | 'CANDIDATE'
+  | 'PENDING_CONFIRM'
+  | 'CONFIRMED'
+  | 'SCHEDULED'
+  | 'DONE'
+  | 'CANCELLED'
+  | 'EXPIRED'
+
+/** 收件箱条目（GET /api/v1/views/inbox） */
+export interface InboxItem {
+  taskId: string
+  title: string
+  type: string | null
+  status: TaskStatus
+  confidence: number
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  evidence: Record<string, unknown>
+  sourceText: string | null
+  version: number
+  createdAt: string
+}
+
+/** 任务详情（写路径返回） */
+export interface TaskDetail {
+  id: string
+  title: string
+  type: string | null
+  typeLabel: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  placeId: string | null
+  confidence: number
+  status: TaskStatus
+  statusLabel: string
+  evidence: Record<string, unknown>
+  sourceMessageId: string
+  source: unknown
+  degradedReason: string | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}
