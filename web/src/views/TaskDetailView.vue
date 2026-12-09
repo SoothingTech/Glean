@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { getTask } from '@/api/tasks'
+import { getRevisions, getTask } from '@/api/tasks'
 import { notifyError } from '@/api/http'
-import type { TaskDetailFull, TaskEvidence } from '@/types/api'
+import type { TaskDetailFull, TaskEvidence, TaskRevisionItem } from '@/types/api'
 
 const route = useRoute()
 const task = ref<TaskDetailFull | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
+const revisions = ref<TaskRevisionItem[]>([])
+const revisionUnavailable = ref(false)
 
 const PART_LABEL: Record<string, string> = {
   c_time: '时间',
@@ -31,6 +33,44 @@ async function load() {
   } finally {
     loading.value = false
   }
+  await loadRevisions()
+}
+
+/** 修订历史是可选增强：接口未上线（或 404）时静默隐藏，不影响详情页 */
+async function loadRevisions() {
+  revisionUnavailable.value = false
+  try {
+    revisions.value = await getRevisions(taskId.value)
+  } catch {
+    revisionUnavailable.value = true
+    revisions.value = []
+  }
+}
+
+const ACTION_LABEL: Record<string, string> = {
+  CREATED: '创建',
+  UPDATED: '编辑',
+  CONFIRMED: '确认',
+  DONE: '完成',
+  CANCELLED: '取消',
+  UNDONE: '撤销',
+  SCHEDULED: '排程',
+}
+
+function actionLabel(action: string): string {
+  return ACTION_LABEL[action] ?? action
+}
+
+/** 把 before/after 之间真正变化的字段挑出来展示 */
+function changedFields(revision: TaskRevisionItem): string {
+  const keys = new Set([...Object.keys(revision.before ?? {}), ...Object.keys(revision.after ?? {})])
+  const changed: string[] = []
+  keys.forEach((key) => {
+    const before = JSON.stringify((revision.before ?? {})[key] ?? null)
+    const after = JSON.stringify((revision.after ?? {})[key] ?? null)
+    if (before !== after) changed.push(key)
+  })
+  return changed.join('、')
 }
 
 function formatTime(value: string | null): string {
@@ -177,6 +217,29 @@ onMounted(load)
             {{ task.evidence.extractTrace.modelUsed ? '是' : '否' }}
           </p>
         </div>
+
+        <div v-if="revisions.length" class="g-card" style="margin-top: 12px">
+          <h3 class="g-card__title" style="margin-bottom: 10px">变更时间线</h3>
+          <ol class="timeline">
+            <li v-for="revision in revisions" :key="revision.id" class="timeline__item">
+              <span class="timeline__dot" />
+              <div class="timeline__body">
+                <div class="timeline__head">
+                  <span class="timeline__action">{{ actionLabel(revision.action) }}</span>
+                  <span class="mono detail__muted">v{{ revision.version }}</span>
+                  <span class="mono detail__muted">{{ formatTime(revision.createdAt) }}</span>
+                  <span v-if="revision.actor" class="mono detail__muted">{{ revision.actor }}</span>
+                </div>
+                <div v-if="changedFields(revision)" class="timeline__changed mono">
+                  变更字段：{{ changedFields(revision) }}
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+        <p v-else-if="revisionUnavailable" class="detail__muted" style="margin-top: 12px">
+          修订历史接口尚未上线（后端 #76 合入后可见）
+        </p>
       </template>
     </div>
   </section>
@@ -232,5 +295,45 @@ onMounted(load)
 .detail__muted {
   font-size: 12px;
   color: #94a3b8;
+}
+
+.timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--g-line, #e2e8f0);
+}
+
+.timeline__item {
+  position: relative;
+  padding: 6px 0 10px 10px;
+}
+
+.timeline__dot {
+  position: absolute;
+  left: -5px;
+  top: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6366f1;
+}
+
+.timeline__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: baseline;
+}
+
+.timeline__action {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.timeline__changed {
+  margin-top: 2px;
+  font-size: 11px;
+  color: #64748b;
 }
 </style>

@@ -5,3 +5,11 @@ import type { TaskDetailFull } from '../types/api'
 export function getTask(id: string): Promise<TaskDetailFull> {
   return api<TaskDetailFull>({ url: `/tasks/${id}`, method: 'get' })
 }
+/** 修订历史：最近在前 */
+export function getRevisions(id: string, limit = 20): Promise<TaskRevisionItem[]> {
+  return api<TaskRevisionItem[]>({
+    url: `/tasks/${id}/revisions`,
+    method: 'get',
+    params: { limit },
+  })
+}

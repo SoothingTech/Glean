@@ -325,3 +325,15 @@ export interface TaskDetailFull {
   createdAt: string
   updatedAt: string
 }
+
+/** 任务修订记录（GET /tasks/{id}/revisions） */
+export interface TaskRevisionItem {
+  id: string
+  taskId: string
+  version: number
+  action: string
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+  actor: string | null
+  createdAt: string
+}
