@@ -14,11 +14,23 @@ import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.UUID;
 
-/** 用户维度的消息源适配器在线状态（5.7.3.3 GET /ingest/sources） */
+/**
+ * 用户维度的消息源适配器状态（5.7.3.3 GET /ingest/sources）。
+ *
+ * <p>字段语义刻意分开，避免一个布尔同时承担「启用」与「已连接」：
+ * <ul>
+ *   <li>{@code enabled}：授权授予 + 人工开关，<b>只用于门禁</b>（E1004）</li>
+ *   <li>{@code connectedAt}：最近一次真实连接/心跳，<b>只用于展示</b></li>
+ * </ul>
+ * 没有连接通道的来源（微信 iLink 等）永远只有 enabled 状态，展示为「已启用」而非「运行中」。
+ */
 @Entity
 @Table(name = "ingest_source_state")
 @IdClass(IngestSourceStateEntity.SourceStateId.class)
 public class IngestSourceStateEntity {
+
+    /** 展示用：连接超过这个时长没有刷新即视为「未连接」 */
+    public static final Duration CONNECTION_WINDOW = Duration.ofSeconds(90);
 
     @Id
     @Column(name = "user_id", nullable = false)
@@ -29,8 +41,11 @@ public class IngestSourceStateEntity {
     @Column(name = "source_id", nullable = false, length = 16)
     private SourceType sourceId;
 
-    @Column(name = "online", nullable = false)
-    private boolean online;
+    @Column(name = "enabled", nullable = false)
+    private boolean enabled;
+
+    @Column(name = "connected_at")
+    private OffsetDateTime connectedAt;
 
     @Column(name = "last_heartbeat_at")
     private OffsetDateTime lastHeartbeatAt;
@@ -47,40 +62,49 @@ public class IngestSourceStateEntity {
     protected IngestSourceStateEntity() {
     }
 
-    public IngestSourceStateEntity(UUID userId, SourceType sourceId, boolean online, String statusNote) {
-        OffsetDateTime now = OffsetDateTime.now();
+    public IngestSourceStateEntity(UUID userId, SourceType sourceId, boolean enabled, String statusNote) {
         this.userId = userId;
         this.sourceId = sourceId;
-        this.online = online;
+        this.enabled = enabled;
         this.statusNote = statusNote;
-        this.updatedAt = now;
+        this.updatedAt = OffsetDateTime.now();
     }
 
-    public void setOnline(boolean online, String note) {
-        OffsetDateTime now = OffsetDateTime.now();
-        this.online = online;
-        this.statusNote = note;
-        if (online) {
-            this.lastHeartbeatAt = now;
-        }
-        this.updatedAt = now;
-    }
-
-    /**
-     * 只标记「已授权/就绪」，<b>不</b>伪造心跳时间。
-     * 用于授权恢复这类并非真实连接的时刻，避免让「已授权未连接」看起来像刚心跳过。
-     */
-    public void markReady(String note) {
-        this.online = true;
+    /** 启停：只动 enabled 与备注，不伪造连接时间 */
+    public void setEnabled(boolean enabled, String note) {
+        this.enabled = enabled;
         this.statusNote = note;
         this.updatedAt = OffsetDateTime.now();
     }
 
+    /** 真实连接建立（WS 握手成功） */
+    public void markConnected() {
+        OffsetDateTime now = OffsetDateTime.now();
+        this.connectedAt = now;
+        this.lastHeartbeatAt = now;
+        this.updatedAt = now;
+    }
+
+    /** 连接断开（最后一个会话关闭） */
+    public void markDisconnected(String note) {
+        this.connectedAt = null;
+        this.statusNote = note;
+        this.updatedAt = OffsetDateTime.now();
+    }
+
+    /** 收到一条消息：既是消息时间，也是连接存活的证据 */
     public void touchMessage(OffsetDateTime capturedAt) {
         OffsetDateTime now = OffsetDateTime.now();
         this.lastMessageAt = capturedAt == null ? now : capturedAt;
         this.lastHeartbeatAt = now;
+        this.connectedAt = now;
         this.updatedAt = now;
+    }
+
+    /** 启动时清理：进程重启必然断开所有连接 */
+    public void clearConnection() {
+        this.connectedAt = null;
+        this.updatedAt = OffsetDateTime.now();
     }
 
     public UUID getUserId() {
@@ -91,42 +115,21 @@ public class IngestSourceStateEntity {
         return sourceId;
     }
 
-    /**
-     * 机器人来源的心跳超时窗口：超过这个时长没有心跳即视为离线。
-     * OneBot 心跳通常 5–30 秒一次，留 3 倍余量。
-     */
-    public static final Duration ONLINE_WINDOW = Duration.ofSeconds(90);
-
-    /** 数据库里记录的原始状态，不代表此刻仍在线；对外判定请用 {@link #isOnlineNow()}。 */
-    public boolean isOnline() {
-        return online;
+    public boolean isEnabled() {
+        return enabled;
     }
 
-    /**
-     * 按心跳时间判定「此刻是否在线」。
-     *
-     * <p>非机器人来源（手动投递、通知上报）不存在心跳概念，只看 recorded 标志；
-     * 机器人来源则要求最近一次心跳落在 {@link #ONLINE_WINDOW} 之内，
-     * 否则视为离线——这样客户端断开后无需额外定时任务即可自然降级。
-     */
-    public boolean isOnlineNow() {
-        return isOnlineAt(OffsetDateTime.now());
+    public OffsetDateTime getConnectedAt() {
+        return connectedAt;
     }
 
-    /** 可注入当前时间的判定，便于测试。 */
-    public boolean isOnlineAt(OffsetDateTime now) {
-        if (!online) {
-            return false;
-        }
-        if (!sourceId.usesHeartbeat()) {
-            // 无心跳通道的来源（微信、QQ-HTTP）只看 recorded 标志，空闲不等同于离线
-            return true;
-        }
-        // 有心跳通道但从未收到心跳（例如刚授权、尚未连接）：按「已授权未连接」处理
-        if (lastHeartbeatAt == null) {
-            return false;
-        }
-        return !lastHeartbeatAt.isBefore(now.minus(ONLINE_WINDOW));
+    /** 当前是否处于「已连接」展示态；可注入时间便于测试 */
+    public boolean isConnectedAt(OffsetDateTime now) {
+        return connectedAt != null && !connectedAt.isBefore(now.minus(CONNECTION_WINDOW));
+    }
+
+    public boolean isConnectedNow() {
+        return isConnectedAt(OffsetDateTime.now());
     }
 
     public OffsetDateTime getLastHeartbeatAt() {
@@ -159,9 +162,13 @@ public class IngestSourceStateEntity {
 
         @Override
         public boolean equals(Object o) {
-            if (this == o) return true;
-            if (!(o instanceof SourceStateId that)) return false;
-            return Objects.equals(userId, that.userId) && sourceId == that.sourceId;
+            if (this == o) {
+                return true;
+            }
+            if (!(o instanceof SourceStateId other)) {
+                return false;
+            }
+            return Objects.equals(userId, other.userId) && sourceId == other.sourceId;
         }
 
         @Override

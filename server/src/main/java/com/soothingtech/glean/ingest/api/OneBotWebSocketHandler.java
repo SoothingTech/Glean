@@ -92,14 +92,16 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
         return true;
     }
 
-    private void markSource(java.util.UUID userId, boolean online, String note) {
+    private void markSource(java.util.UUID userId, boolean connected, String note) {
         try {
-            ingestService.updateSourceStatus(userId, SourceType.QQ, online, note);
-        } catch (com.soothingtech.glean.common.BizException e) {
-            // 授权不足是正常情况（例如用户仍是 L1），不要刷 warn 全栈
-            log.debug("跳过来源状态更新 userId={} online={} code={}", userId, online, e.getCode());
+            if (connected) {
+                ingestService.markSourceConnected(userId, SourceType.QQ);
+            } else {
+                ingestService.markSourceDisconnected(userId, SourceType.QQ, note);
+            }
         } catch (RuntimeException e) {
-            log.warn("更新 QQ 来源状态失败 userId={} online={}", userId, online, e);
+            // 状态写入失败不应影响连接本身
+            log.warn("更新 QQ 连接状态失败 userId={} connected={}", userId, connected, e);
         }
     }
 
@@ -120,7 +122,7 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
         }
 
         if ("meta_event".equalsIgnoreCase(event.postType())) {
-            ingestService.updateSourceStatus(principal.userId(), SourceType.QQ, true, "OneBot WS 心跳正常");
+            ingestService.markSourceConnected(principal.userId(), SourceType.QQ);
             sendReply(session, buildAck("ok", 0, Map.of("heartbeat", true), event.echo()));
             return;
         }

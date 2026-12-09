@@ -46,6 +46,10 @@ import com.soothingtech.glean.ingest.spi.AdapterRegistry;
 import com.soothingtech.glean.ingest.spi.RawPayload;
 import com.soothingtech.glean.ingest.storage.AttachmentService;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -71,6 +75,8 @@ import java.util.UUID;
  */
 @Service
 public class IngestApplicationService {
+
+    private static final Logger log = LoggerFactory.getLogger(IngestApplicationService.class);
 
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
@@ -609,21 +615,27 @@ public class IngestApplicationService {
         for (SourceType type : SourceType.values()) {
             boolean authorized = level.covers(type.requiredConsent());
             IngestSourceStateEntity state = stateMap.get(type);
-            // 机器人来源没有状态行时按「未连接」处理；无心跳通道的来源交给 recorded 标志
-            boolean online = authorized && (state == null ? !type.isBot() : state.isOnlineNow());
+            // 四个展示态：未授权 / 已停用 / 已连接 / 已启用（等待连接或消息）
+            boolean enabled = state == null || state.isEnabled();
+            boolean connected = state != null && state.isConnectedNow();
+            // online 为兼容字段，表示「授权已开且未被人为停用」，前端切换按钮据此判断
+            boolean online = authorized && enabled;
             String status;
             String message;
             if (!authorized) {
                 status = "UNAUTHORIZED";
                 message = "需开启 " + type.requiredConsent().name() + " 授权";
-            } else if (!online) {
-                status = "OFFLINE";
-                message = type.usesHeartbeat()
-                        ? "近期无心跳（消息仍会处理）"
-                        : (type.isBot() ? "机器人未连接，可手动投递" : "适配器未连接");
+            } else if (!enabled) {
+                status = "DISABLED";
+                message = "已停用，消息将被拒绝；可点「恢复上线」重新启用";
+            } else if (connected) {
+                status = "CONNECTED";
+                message = state != null && state.getStatusNote() != null && !state.getStatusNote().isBlank()
+                        ? state.getStatusNote()
+                        : "已连接";
             } else {
-                status = "ONLINE";
-                message = state != null && state.getStatusNote() != null
+                status = "READY";
+                message = state != null && state.getStatusNote() != null && !state.getStatusNote().isBlank()
                         ? state.getStatusNote()
                         : defaultReadyNote(type);
             }
@@ -658,13 +670,41 @@ public class IngestApplicationService {
                 .orElseGet(() -> new IngestSourceStateEntity(userId, sourceType, online, note));
         String effectiveNote = note != null && !note.isBlank()
                 ? note.trim()
-                : (online ? defaultReadyNote(sourceType) : (sourceType.isBot() ? "机器人已离线" : "已停用"));
-        entity.setOnline(online, effectiveNote);
+                : (online ? defaultReadyNote(sourceType) : "已停用");
+        entity.setEnabled(online, effectiveNote);
         sourceStateRepository.save(entity);
         return listSources(userId).stream()
                 .filter(s -> s.sourceId().equals(sourceType.code()))
                 .findFirst()
                 .orElseThrow();
+    }
+
+    /** 反向 WS 建立时置为已连接（不要求授权：未授权时展示仍是 UNAUTHORIZED） */
+    @Transactional
+    public void markSourceConnected(UUID userId, SourceType sourceType) {
+        IngestSourceStateEntity entity = sourceStateRepository.findByUserIdAndSourceId(userId, sourceType)
+                .orElseGet(() -> new IngestSourceStateEntity(userId, sourceType, true, "已连接"));
+        entity.markConnected();
+        sourceStateRepository.save(entity);
+    }
+
+    /** 最后一个会话断开时清掉连接标记 */
+    @Transactional
+    public void markSourceDisconnected(UUID userId, SourceType sourceType, String note) {
+        sourceStateRepository.findByUserIdAndSourceId(userId, sourceType).ifPresent(entity -> {
+            entity.markDisconnected(note);
+            sourceStateRepository.save(entity);
+        });
+    }
+
+    /** 进程重启必然断连：启动时清空所有连接标记，等客户端重连再置上 */
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public void clearConnectionsOnStartup() {
+        int cleared = sourceStateRepository.clearAllConnections(java.time.OffsetDateTime.now());
+        if (cleared > 0) {
+            log.info("启动清理来源连接标记 {} 条", cleared);
+        }
     }
 
     public FragmentPageView listFragments(UUID userId,

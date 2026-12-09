@@ -94,7 +94,7 @@ public class IngestPipelineService {
         //    且重试走同一门禁，消息最终 DEAD。过期只影响 GET /sources 的展示判定。
         IngestSourceStateEntity sourceState = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId)
                 .orElse(null);
-        if (sourceId.isBot() && sourceState != null && !sourceState.isOnline()) {
+        if (sourceId.isBot() && sourceState != null && !sourceState.isEnabled()) {
             countMetric(sourceId, "bot_offline");
             throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200, "机器人已离线，可手动投递");
         }

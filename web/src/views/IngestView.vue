@@ -1240,12 +1240,16 @@ onBeforeUnmount(() => {
             @click="activeTab = cfg.tab"
           >
             <span>{{ cfg.label }}</span>
-            <template v-if="statusForConfig(cfg).status === 'ONLINE'">
+            <template v-if="statusForConfig(cfg).status === 'CONNECTED' || statusForConfig(cfg).status === 'ONLINE'">
               <span class="channel-tab__dot" aria-label="运行中" />
             </template>
-            <template v-else-if="statusForConfig(cfg).status === 'OFFLINE'">
+            <template v-else-if="statusForConfig(cfg).status === 'READY'">
+              <span class="channel-tab__dot" aria-label="已启用" />
+              <span class="channel-tab__badge">已启用</span>
+            </template>
+            <template v-else-if="statusForConfig(cfg).status === 'DISABLED' || statusForConfig(cfg).status === 'OFFLINE'">
               <span class="channel-tab__dot channel-tab__dot--warn" />
-              <span class="channel-tab__badge">离线</span>
+              <span class="channel-tab__badge">已停用</span>
             </template>
             <template v-else>
               <span class="channel-tab__badge">需 {{ statusForConfig(cfg).requiredLevel }}</span>
@@ -1260,24 +1264,32 @@ onBeforeUnmount(() => {
         class="channel-banner"
         :class="{
           'channel-banner--muted': activeSourceStatus?.status === 'UNAUTHORIZED',
-          'channel-banner--warn': activeSourceStatus?.status === 'OFFLINE',
+          'channel-banner--warn':
+            activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE',
         }"
       >
         <div class="channel-banner__left">
           <span
             class="pill"
             :class="{
-              'pill--brand': !activeSourceStatus || activeSourceStatus.status === 'ONLINE',
-              'pill--warn': activeSourceStatus?.status === 'OFFLINE',
+              'pill--brand':
+                !activeSourceStatus ||
+                activeSourceStatus.status === 'CONNECTED' ||
+                activeSourceStatus.status === 'ONLINE' ||
+                activeSourceStatus.status === 'READY',
+              'pill--warn':
+                activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE',
             }"
           >
             <span class="pill__dot" />
             {{
-              activeSourceStatus?.status === 'OFFLINE'
-                ? '已离线'
+              activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE'
+                ? '已停用'
                 : activeSourceStatus?.status === 'UNAUTHORIZED'
                   ? `未开启 · 需 ${activeSourceStatus.requiredLevel}`
-                  : '运行中'
+                  : activeSourceStatus?.status === 'READY'
+                    ? '已启用'
+                    : '运行中'
             }}
           </span>
 

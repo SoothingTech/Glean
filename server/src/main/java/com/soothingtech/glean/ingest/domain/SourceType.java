@@ -51,16 +51,6 @@ public enum SourceType {
         return this == QQ || this == WECHAT;
     }
 
-    /**
-     * 是否存在独立的存活心跳通道（目前只有 QQ 反向 WS 会推 meta_event）。
-     *
-     * <p>微信 iLink 与 QQ 的 HTTP 上报都只在「收到消息」时才刷新时间戳，
-     * 没有心跳概念，因此不能用心跳窗口来判断它们是否离线——否则正常空闲
-     * 会被展示成「机器人已离线」。
-     */
-    public boolean usesHeartbeat() {
-        return this == QQ;
-    }
 
     /**
      * 解析原始来源标识；不支持的来源按 5.8.1 返回 HTTP 200 + E1001。
