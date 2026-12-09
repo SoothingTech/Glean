@@ -6,6 +6,10 @@
 # （显式配置优先，找不到库直接失败，不回落到 postgres 维护库）。
 spring:
   datasource:
+    hikari:
+      # 测试库连接池收到最小：多个上下文并存时不会挤爆 max_connections
+      maximum-pool-size: 3
+      minimum-idle: 1
     url: jdbc:postgresql://localhost:5432/glean_task_test
     username: glean
     password: glean_dev_pwd
