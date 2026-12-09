@@ -2,8 +2,10 @@ package com.soothingtech.glean.task.extract;
 
 import com.soothingtech.glean.task.domain.TaskType;
 
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 规则结果与模型结果的字段级合并（#35）。
@@ -47,13 +49,13 @@ public final class ExtractionMerger {
         }
 
         // 时间与地点同样「规则优先、模型补位」（#31 / #32）
-        java.time.OffsetDateTime windowStart = rule.windowStart() != null ? rule.windowStart() : model.windowStart();
-        java.time.OffsetDateTime windowEnd = rule.windowEnd() != null ? rule.windowEnd() : model.windowEnd();
-        java.time.OffsetDateTime deadline = rule.deadline() != null ? rule.deadline() : model.deadline();
+        OffsetDateTime windowStart = rule.windowStart() != null ? rule.windowStart() : model.windowStart();
+        OffsetDateTime windowEnd = rule.windowEnd() != null ? rule.windowEnd() : model.windowEnd();
+        OffsetDateTime deadline = rule.deadline() != null ? rule.deadline() : model.deadline();
         TimePrecision timePrecision = rule.timePrecision() != null && !rule.timePrecision().isUnknown()
                 ? rule.timePrecision()
                 : model.timePrecision();
-        java.util.UUID placeId = rule.placeId() != null ? rule.placeId() : model.placeId();
+        UUID placeId = rule.placeId() != null ? rule.placeId() : model.placeId();
         String placeName = rule.placeName() != null ? rule.placeName() : model.placeName();
         PlaceMatch placeMatch = rule.placeMatch() != null ? rule.placeMatch() : model.placeMatch();
 

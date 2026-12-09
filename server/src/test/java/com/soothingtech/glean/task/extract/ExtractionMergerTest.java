@@ -18,7 +18,11 @@ class ExtractionMergerTest {
         parts.put("c_type", 1.0);
         parts.put("c_title", 0.9);
         return new Draft(TaskType.PICKUP, "取快递", evidence, parts, null, false,
+
                 null, null, null, TimePrecision.UNKNOWN, null, null, null);
+
+                null, null, null, TimePrecision.UNKNOWN);
+
     }
 
     private static Draft modelDraft() {
@@ -29,7 +33,11 @@ class ExtractionMergerTest {
         parts.put("c_type", 0.6);
         parts.put("c_time", 0.8);
         return new Draft(TaskType.PAYMENT, "模型标题", evidence, parts, null, false,
+
                 null, null, null, TimePrecision.UNKNOWN, null, null, null);
+
+                null, null, null, TimePrecision.UNKNOWN);
+
     }
 
     @Test
