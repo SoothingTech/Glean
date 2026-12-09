@@ -38,7 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 class ConsumerRetryTest {
 
-    private static final String STREAM = MessageIngestedOutboxPublisher.STREAM_KEY;
+    /** 本 JVM 的独立事件流（TestSuiteIsolation 注入） */
+    private static final String STREAM = com.soothingtech.glean.task.TestSuiteIsolation.STREAM_KEY;
     private static final String WORKER = MessageIngestedConsumer.class.getSimpleName();
 
     @Autowired
@@ -122,7 +123,7 @@ class ConsumerRetryTest {
 
     private java.util.Set<String> deadLetterIds() {
         java.util.Set<String> ids = new java.util.HashSet<>();
-        var records = redis.opsForStream().range(MessageIngestedConsumer.DEAD_LETTER_STREAM, Range.unbounded());
+        var records = redis.opsForStream().range(consumer.deadLetterStream(), Range.unbounded());
         if (records != null) {
             for (var record : records) {
                 Object original = record.getValue().get("originalId");

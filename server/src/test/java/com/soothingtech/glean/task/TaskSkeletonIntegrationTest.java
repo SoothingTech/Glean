@@ -48,8 +48,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class TaskSkeletonIntegrationTest {
 
-    /** 与 MessageIngestedOutboxPublisher.STREAM_KEY 一致 */
-    private static final String STREAM_KEY = "glean:events:message_ingested";
+    /** 与本 JVM 注入的事件流 key 一致（TestSuiteIsolation 保证唯一） */
+    private static final String STREAM_KEY = TestSuiteIsolation.STREAM_KEY;
 
     @Autowired
     private WebApplicationContext wac;

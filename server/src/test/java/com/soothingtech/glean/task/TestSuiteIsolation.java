@@ -14,11 +14,18 @@ public final class TestSuiteIsolation {
     /** 每次 JVM 启动唯一 */
     public static final String GROUP_SUFFIX = "test-" + UUID.randomUUID().toString().substring(0, 8);
 
+    /**
+     * 每个 JVM 独立的事件流 key：消费组只读自己的流，避免多个上下文/多个测试 JVM
+     * 在同一个 stream 上互相抢消息（评审 P77-2）。
+     */
+    public static final String STREAM_KEY = "test:glean:events:message_ingested:" + GROUP_SUFFIX;
+
     private TestSuiteIsolation() {
     }
 
     public static void register(DynamicPropertyRegistry registry) {
         registry.add("glean.task.consumer-group-suffix", () -> GROUP_SUFFIX);
+        registry.add("glean.events.message-ingested-key", () -> STREAM_KEY);
         registry.add("glean.external.auto-start", () -> "false");
         registry.add("glean.external.enabled", () -> "false");
     }
