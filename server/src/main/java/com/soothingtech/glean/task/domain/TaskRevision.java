@@ -17,7 +17,8 @@ import java.util.UUID;
 @Table(name = "task_revision")
 public class TaskRevision {
 
-    public static final String ACTION_CREATED = "CREATED";
+    /** 取值契约见 {@link TaskRevisionAction}（只增不改） */
+    public static final String ACTION_CREATED = TaskRevisionAction.CREATED.code();
 
     @Id
     @Column(name = "id", nullable = false)
