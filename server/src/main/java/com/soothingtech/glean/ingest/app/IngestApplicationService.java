@@ -98,6 +98,7 @@ public class IngestApplicationService {
     private final ScreenshotOcrService ocrService;
     private final ExternalClient externalClient;
     private final ObjectMapper objectMapper;
+    private final com.soothingtech.glean.ingest.config.IngestProperties properties;
 
     public IngestApplicationService(AdapterRegistry adapterRegistry,
                                     IngestPipelineService pipeline,
@@ -115,7 +116,8 @@ public class IngestApplicationService {
                                     RulePrefilter rulePrefilter,
                                     ScreenshotOcrService ocrService,
                                     ExternalClient externalClient,
-                                    ObjectMapper objectMapper) {
+                                    ObjectMapper objectMapper,
+                                    com.soothingtech.glean.ingest.config.IngestProperties properties) {
         this.adapterRegistry = adapterRegistry;
         this.pipeline = pipeline;
         this.idempotency = idempotency;
@@ -133,6 +135,7 @@ public class IngestApplicationService {
         this.ocrService = ocrService;
         this.externalClient = externalClient;
         this.objectMapper = objectMapper;
+        this.properties = properties;
     }
 
     public ExternalStatusView externalStatus() {
@@ -703,6 +706,10 @@ public class IngestApplicationService {
     @EventListener(ApplicationReadyEvent.class)
     @Transactional
     public void clearConnectionsOnStartup() {
+        if (!properties.getBot().isResetConnectionsOnStartup()) {
+            log.info("已关闭启动清理（glean.ingest.bot.reset-connections-on-startup=false），适用于多实例部署");
+            return;
+        }
         int cleared = sourceStateRepository.clearAllConnections(java.time.OffsetDateTime.now());
         if (cleared > 0) {
             log.info("启动清理来源连接标记 {} 条", cleared);

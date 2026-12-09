@@ -30,6 +30,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * UNAUTHORIZED / DISABLED / CONNECTED / READY，门禁只看 enabled。
  */
 @SpringBootTest
+@org.springframework.test.context.TestPropertySource(
+        properties = "glean.ingest.bot.reset-connections-on-startup=false")
 class QqOnlineStateIntegrationTest {
 
     @Autowired
@@ -105,8 +107,9 @@ class QqOnlineStateIntegrationTest {
             ingestService.markSourceConnected(s.userId(), SourceType.QQ);
             assertStatus(s.accessToken(), "CONNECTED");
 
-            // 模拟进程重启：连接标记清空，但仍处于启用状态
-            ingestService.clearConnectionsOnStartup();
+            // 模拟进程重启/连接断开：只清该用户的连接标记，仍处于启用状态
+            // （全局启动清理由开关控制，测试里关闭以免影响其它用例）
+            ingestService.markSourceDisconnected(s.userId(), SourceType.QQ, "服务重启，等待重连");
             assertStatus(s.accessToken(), "READY");
             assertCallbackCode(s.accessToken(), "qq-restart", "0");
         } finally {

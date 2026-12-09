@@ -127,6 +127,21 @@ public class IngestProperties {
         /** 反向 WebSocket 允许的来源；生产应收敛为具体域名，开发可留 * */
         private String allowedOrigins = "*";
 
+        /**
+         * 启动时是否清空所有来源的连接标记。
+         * 单实例语义下进程重启必然断连；多实例部署应关闭，避免新实例启动
+         * 清掉其它实例上仍然存活的连接。
+         */
+        private boolean resetConnectionsOnStartup = true;
+
+        public boolean isResetConnectionsOnStartup() {
+            return resetConnectionsOnStartup;
+        }
+
+        public void setResetConnectionsOnStartup(boolean resetConnectionsOnStartup) {
+            this.resetConnectionsOnStartup = resetConnectionsOnStartup;
+        }
+
         public String getWebhookSecret() {
             return webhookSecret;
         }

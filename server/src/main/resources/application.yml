@@ -80,6 +80,8 @@ glean:
       webhook-secret: ""
       # 反向 WebSocket 允许的来源，逗号分隔；默认 * 仅用于本地开发
       allowed-origins: "*"
+      # 启动时清空来源连接标记（单实例语义）；多实例部署应设为 false
+      reset-connections-on-startup: true
   task:
     extract:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6
