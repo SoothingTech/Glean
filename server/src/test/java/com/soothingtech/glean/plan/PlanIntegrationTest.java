@@ -311,6 +311,32 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    /** 终态任务不再占时段：任务完成后重排应删掉其方案并取消提醒 */
+    @Test
+    void completedTaskReleasesItsPlan() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "完成后释放时段", day, day.plusHours(1), "CONFIRMED");
+        replan(s);
+
+        Integer plansBefore = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NULL", Integer.class, task);
+        assertThat(plansBefore).isEqualTo(1);
+        Integer armedBefore = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, task);
+        assertThat(armedBefore).isEqualTo(1);
+
+        // 任务完成
+        jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
+        replan(s);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, task)).isZero();
+        cleanup();
+    }
+
     private boolean overlaps(JsonNode left, JsonNode right) {
         OffsetDateTime ls = OffsetDateTime.parse(left.path("start").asString());
         OffsetDateTime le = OffsetDateTime.parse(left.path("end").asString());

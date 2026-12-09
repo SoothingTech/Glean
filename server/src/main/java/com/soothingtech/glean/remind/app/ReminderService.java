@@ -103,6 +103,25 @@ public class ReminderService {
     }
 
     /**
+     * 取消某任务所有待发提醒（任务完成/取消/过期时调用）。
+     *
+     * @return 取消的条数
+     */
+    @Transactional
+    public int cancelForTask(UUID userId, UUID taskId) {
+        int cancelled = 0;
+        for (Reminder reminder : repository.findByUserIdAndTaskIdOrderByTriggerAtAsc(userId, taskId)) {
+            if (Reminder.STATE_ARMED.equals(reminder.getState())) {
+                reminder.cancel();
+                repository.save(reminder);
+                removeFromQueue(reminder.getId().toString());
+                cancelled++;
+            }
+        }
+        return cancelled;
+    }
+
+    /**
      * 到点扫描：取到期成员 → 投递 → 出队。
      *
      * <p>取到的成员**一定会出队**：行不存在（被级联删除）、已非 ARMED（被取消）、

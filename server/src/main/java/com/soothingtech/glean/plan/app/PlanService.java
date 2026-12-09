@@ -86,6 +86,9 @@ public class PlanService {
                 .comparing(TaskView::deadline, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(TaskView::createdAt, Comparator.nullsLast(Comparator.naturalOrder())));
 
+        // 先清理终态任务留下的陈旧方案与提醒：任务完成/取消/过期后不该继续占着时段
+        purgeStalePlans(userId);
+
         Set<UUID> candidateTaskIds = new HashSet<>();
         for (TaskView task : candidates) {
             candidateTaskIds.add(task.id());
@@ -148,6 +151,27 @@ public class PlanService {
             }
         }
         return result;
+    }
+
+    /** 终态任务不再需要安排：删掉其当前方案，并取消待发提醒 */
+    private void purgeStalePlans(UUID userId) {
+        for (Plan existing : planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId)) {
+            Optional<TaskView> task = taskQueryFacade.byId(userId, existing.getTaskId());
+            boolean terminal = task.isEmpty()
+                    || "DONE".equals(task.get().status())
+                    || "CANCELLED".equals(task.get().status())
+                    || "EXPIRED".equals(task.get().status());
+            if (!terminal) {
+                continue;
+            }
+            planRepository.delete(existing);
+            try {
+                reminderService.cancelForTask(userId, existing.getTaskId());
+            } catch (RuntimeException e) {
+                log.warn("取消终态任务提醒失败 taskId={}: {}", existing.getTaskId(), e.getMessage());
+            }
+            log.info("清理终态任务的陈旧方案 taskId={} planId={}", existing.getTaskId(), existing.getId());
+        }
     }
 
     @Transactional(readOnly = true)
