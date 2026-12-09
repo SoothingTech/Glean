@@ -256,7 +256,8 @@ public class TaskQueryService implements TaskQueryFacade {
         consentFacade.atLeast(userId, ConsentLevel.L1);
         taskRepository.findByIdAndUserId(taskId, userId)
                 .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
-        int size = limit == null ? DEFAULT_REVISION_LIMIT : Math.max(1, Math.min(MAX_REVISION_LIMIT, limit));
+        // 与 /tasks 一致：null 或 <=0 取默认值，超上限封顶
+        int size = limit == null || limit <= 0 ? DEFAULT_REVISION_LIMIT : Math.min(MAX_REVISION_LIMIT, limit);
         return revisionRepository.findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, size))
                 .stream()
                 .map(revision -> new TaskRevisionView(
@@ -264,11 +265,32 @@ public class TaskQueryService implements TaskQueryFacade {
                         revision.getTaskId(),
                         revision.getVersion(),
                         revision.getAction(),
-                        revision.getBefore(),
-                        revision.getAfter(),
+                        projectRevisionFields(revision.getBefore()),
+                        projectRevisionFields(revision.getAfter()),
                         revision.getActor(),
                         Times.of(revision.getCreatedAt())))
                 .toList();
+    }
+
+    /** 修订快照允许对外暴露的字段（只增不改，按需扩展） */
+    private static final java.util.List<String> REVISION_WHITELIST =
+            java.util.List.of("status", "title", "deadline", "type", "windowStart", "windowEnd");
+
+    /**
+     * 修订快照只透出白名单字段：jsonb 将来可能写入 evidence/原文等敏感内容，
+     * 原样透传会在接口层泄露（评审 P76-1）。
+     */
+    private static Map<String, Object> projectRevisionFields(Map<String, Object> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> projected = new java.util.LinkedHashMap<>();
+        for (String key : REVISION_WHITELIST) {
+            if (raw.containsKey(key)) {
+                projected.put(key, raw.get(key));
+            }
+        }
+        return projected;
     }
 
     private static TaskSourceView toSource(MessageFragment fragment) {

@@ -82,6 +82,43 @@ class TaskRevisionsIntegrationTest {
                 .path("data").size()).isEqualTo(1);
     }
 
+    /** 白名单：before/after 里将来可能出现的敏感键（如 evidence/原文）不能透出 */
+    @Test
+    void revisionSnapshotsAreProjectedToWhitelist() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "白名单用例");
+        jdbcTemplate.update(
+                "INSERT INTO task_revision (id, task_id, version, action, before, after, actor, created_at) "
+                        + "VALUES (?, ?, 0, 'UPDATED', ?::jsonb, ?::jsonb, 'dev-test', now())",
+                UUID.randomUUID(), taskId,
+                "{\"status\":\"CANDIDATE\",\"sourceText\":\"不应外泄的原文\"}",
+                "{\"status\":\"CONFIRMED\",\"evidence\":{\"title\":\"敏感\"}}");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String body = res.getResponse().getContentAsString();
+        assertThat(body).contains("CONFIRMED");
+        assertThat(body).doesNotContain("不应外泄的原文");
+        assertThat(body).doesNotContain("evidence");
+    }
+
+    /** 参数类型错误要回 {code,message} 信封，而不是 400 空 body */
+    @Test
+    void invalidLimitReturnsEnvelope() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "参数校验");
+        MvcResult res = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .param("limit", "abc")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        String body = res.getResponse().getContentAsString();
+        assertThat(body).isNotEmpty();
+        assertThat(objectMapper.readTree(body).path("code").asString()).isEqualTo("E9001");
+    }
+
     @Test
     void otherUsersTaskReturnsNotFound() throws Exception {
         Session owner = newSession();

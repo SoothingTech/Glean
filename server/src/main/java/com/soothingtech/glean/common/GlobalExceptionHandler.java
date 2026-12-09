@@ -33,6 +33,17 @@ public class GlobalExceptionHandler {
                 .body(new ApiError(ErrorCodes.BAD_REQUEST, message));
     }
 
+    /**
+     * 路径/查询参数类型不匹配（如 `limit=abc`、非 UUID 的 id）：转 400 + E9001，
+     * 避免返回 400 空 body 破坏 `{code,message}` 信封（评审 P76-2）。
+     */
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiError> onTypeMismatch(
+            org.springframework.web.method.annotation.MethodArgumentTypeMismatchException e) {
+        return ResponseEntity.badRequest()
+                .body(new ApiError(ErrorCodes.BAD_REQUEST, "参数格式不正确：" + e.getName()));
+    }
+
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiError> onConstraint(ConstraintViolationException e) {
         String message = e.getConstraintViolations().stream()
