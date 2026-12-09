@@ -175,6 +175,50 @@ class ReminderIntegrationTest {
         cleanup();
     }
 
+    /** 延期：旧提醒取消、新提醒按新时刻入队；过时/已取消的延期被拒（5.7.3.6） */
+    @Test
+    void snoozeReplacesReminderWithNewTrigger() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "延期用例", OffsetDateTime.now(ZONE).plusDays(2), null);
+        UUID reminderId = UUID.randomUUID();
+        OffsetDateTime original = OffsetDateTime.now().plusMinutes(30);
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'ARMED', now())",
+                reminderId, s.userId(), taskId, original);
+        redis.opsForZSet().add(ReminderService.ZSET_KEY, reminderId.toString(),
+                (double) original.toInstant().toEpochMilli());
+
+        OffsetDateTime until = OffsetDateTime.now().plusHours(3);
+        MvcResult res = mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/snooze")
+                        .param("snoozeUntil", until.toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String newId = objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("id").asString();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT state FROM reminder WHERE id = ?", String.class, reminderId)).isEqualTo("CANCELLED");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT state FROM reminder WHERE id = ?::uuid", String.class, newId)).isEqualTo("ARMED");
+        assertThat(redis.opsForZSet().score(ReminderService.ZSET_KEY, reminderId.toString())).isNull();
+        assertThat(redis.opsForZSet().score(ReminderService.ZSET_KEY, newId)).isNotNull();
+
+        // 过去的时间点延期 → 400
+        mockMvc.perform(post("/api/v1/reminders/" + newId + "/snooze")
+                        .param("snoozeUntil", OffsetDateTime.now().minusHours(1).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isBadRequest());
+
+        // 已取消的提醒再延期 → 409
+        mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/snooze")
+                        .param("snoozeUntil", OffsetDateTime.now().plusHours(1).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isConflict());
+        cleanup();
+    }
+
     private void ack(Session s, UUID reminderId, String result) throws Exception {
         mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/ack")
                         .param("result", result)

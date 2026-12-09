@@ -35,6 +35,14 @@ public class ReminderController {
         return ApiResponse.ok(service.list(principal.userId(), taskId, from, to));
     }
 
+    /** 延期：客户端传绝对时间 snoozeUntil，取消当前提醒并按新时刻重注册 */
+    @PostMapping("/{id}/snooze")
+    public ApiResponse<ReminderView> snooze(@AuthenticationPrincipal AuthPrincipal principal,
+                                            @PathVariable("id") UUID id,
+                                            @RequestParam("snoozeUntil") String snoozeUntil) {
+        return ApiResponse.ok(service.snooze(principal.userId(), id, snoozeUntil));
+    }
+
     @PostMapping("/{id}/ack")
     public ApiResponse<ReminderView> ack(@AuthenticationPrincipal AuthPrincipal principal,
                                          @PathVariable("id") UUID id,

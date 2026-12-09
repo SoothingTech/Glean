@@ -210,6 +210,35 @@ public class ReminderService {
         return toView(reminder);
     }
 
+    /**
+     * 延期（5.7.3.6 /api/v1/reminders/{id}/snooze）：把当前提醒取消，按新时刻重新注册一条。
+     *
+     * <p>保留原 plan/task 归属；新提醒是独立行，旧行留 `CANCELLED` 便于审计。
+     * `snoozeUntil` 必须是将来时刻（客户端传绝对时间）。
+     */
+    @Transactional
+    public ReminderView snooze(UUID userId, UUID reminderId, String snoozeUntilRaw) {
+        OffsetDateTime snoozeUntil = parse(snoozeUntilRaw, "snoozeUntil");
+        if (!snoozeUntil.isAfter(OffsetDateTime.now())) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "snoozeUntil 必须是将来时刻");
+        }
+        Reminder current = repository.findById(reminderId)
+                .filter(r -> r.getUserId().equals(userId))
+                .orElseThrow(() -> new BizException(ErrorCodes.REMINDER_NOT_FOUND, 404, "提醒不存在或无权访问"));
+        if (Reminder.STATE_CANCELLED.equals(current.getState())) {
+            throw new BizException(ErrorCodes.REMINDER_ALREADY_CANCELLED, 409, "提醒已取消，不能再延期");
+        }
+
+        current.cancel();
+        repository.save(current);
+        removeFromQueue(current.getId().toString());
+
+        Reminder next = repository.save(new Reminder(userId, current.getPlanId(), current.getTaskId(),
+                snoozeUntil, current.getChannel()));
+        enqueue(next.getId(), snoozeUntil);
+        return toView(next);
+    }
+
     private void enqueue(UUID reminderId, OffsetDateTime triggerAt) {
         try {
             redis.opsForZSet().add(ZSET_KEY, reminderId.toString(),
