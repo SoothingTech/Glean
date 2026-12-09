@@ -40,6 +40,15 @@ public class TaskController {
         return ApiResponse.ok(service.list(principal.userId(), status, type, cursor, limit));
     }
 
+    /** 修订历史（F09 溯源）：按版本倒序，limit 默认 20、上限 50 */
+    @GetMapping("/{id}/revisions")
+    public ApiResponse<java.util.List<com.soothingtech.glean.task.api.dto.TaskRevisionView>> revisions(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        return ApiResponse.ok(service.revisions(principal.userId(), id, limit));
+    }
+
     /** 任务详情，含 source.text 原文 */
     @GetMapping("/{id}")
     public ApiResponse<TaskDetailView> detail(

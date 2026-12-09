@@ -10,6 +10,7 @@ import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
 import com.soothingtech.glean.task.api.dto.TaskDetailView;
 import com.soothingtech.glean.task.api.dto.TaskListItemView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
+import com.soothingtech.glean.task.api.dto.TaskRevisionView;
 import com.soothingtech.glean.task.api.dto.TaskSourceView;
 import com.soothingtech.glean.task.domain.Task;
 import com.soothingtech.glean.task.domain.TaskRepository;
@@ -42,15 +43,21 @@ public class TaskQueryService implements TaskQueryFacade {
 
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
+    /** 修订历史默认返回条数与上限 */
+    private static final int DEFAULT_REVISION_LIMIT = 20;
+    private static final int MAX_REVISION_LIMIT = 50;
 
     private final TaskRepository taskRepository;
+    private final com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository;
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
 
     public TaskQueryService(TaskRepository taskRepository,
+                            com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository,
                             MessageQueryFacade messageQueryFacade,
                             ConsentFacade consentFacade) {
         this.taskRepository = taskRepository;
+        this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
     }
@@ -237,6 +244,31 @@ public class TaskQueryService implements TaskQueryFacade {
             return name == null ? null : String.valueOf(name);
         }
         return null;
+    }
+
+    /**
+     * 任务修订历史（F09 溯源）：按版本号倒序，最近的变更在前。
+     *
+     * @param limit 1..50，默认 20
+     */
+    @Transactional(readOnly = true)
+    public List<TaskRevisionView> revisions(UUID userId, UUID taskId, Integer limit) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
+        int size = limit == null ? DEFAULT_REVISION_LIMIT : Math.max(1, Math.min(MAX_REVISION_LIMIT, limit));
+        return revisionRepository.findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, size))
+                .stream()
+                .map(revision -> new TaskRevisionView(
+                        revision.getId(),
+                        revision.getTaskId(),
+                        revision.getVersion(),
+                        revision.getAction(),
+                        revision.getBefore(),
+                        revision.getAfter(),
+                        revision.getActor(),
+                        Times.of(revision.getCreatedAt())))
+                .toList();
     }
 
     private static TaskSourceView toSource(MessageFragment fragment) {

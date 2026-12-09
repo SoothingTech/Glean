@@ -1,0 +1,135 @@
+package com.soothingtech.glean.task;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 修订历史接口（F09 溯源）：按版本倒序返回，限流生效，越权返回 404。
+ */
+@SpringBootTest
+@ActiveProfiles("test")
+class TaskRevisionsIntegrationTest {
+
+    @DynamicPropertySource
+    static void isolate(DynamicPropertyRegistry registry) {
+        TestSuiteIsolation.register(registry);
+    }
+
+    @Autowired
+    private WebApplicationContext wac;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp() {
+        this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .build();
+    }
+
+    @Test
+    void revisionsAreReturnedNewestFirst() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "修订用例");
+        seedRevision(taskId, 0, "CREATED", "{\"title\":\"修订用例\"}");
+        seedRevision(taskId, 1, "CONFIRMED", "{\"status\":\"CONFIRMED\"}");
+        seedRevision(taskId, 2, "DONE", "{\"status\":\"DONE\"}");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        var data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        assertThat(data.size()).isEqualTo(3);
+        assertThat(data.get(0).path("version").asInt()).isEqualTo(2);
+        assertThat(data.get(0).path("action").asString()).isEqualTo("DONE");
+        assertThat(data.get(2).path("version").asInt()).isZero();
+
+        // limit 生效
+        MvcResult limited = mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .param("limit", "1")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(limited.getResponse().getContentAsString())
+                .path("data").size()).isEqualTo(1);
+    }
+
+    @Test
+    void otherUsersTaskReturnsNotFound() throws Exception {
+        Session owner = newSession();
+        Session stranger = newSession();
+        UUID taskId = seedTask(owner.userId(), "别人的任务");
+
+        mockMvc.perform(get("/api/v1/tasks/" + taskId + "/revisions")
+                        .header("Authorization", "Bearer " + stranger.accessToken()))
+                .andExpect(status().isNotFound());
+    }
+
+    private void seedRevision(UUID taskId, int version, String action, String afterJson) {
+        jdbcTemplate.update(
+                "INSERT INTO task_revision (id, task_id, version, action, before, after, actor, created_at) "
+                        + "VALUES (?, ?, ?, ?, '{}'::jsonb, ?::jsonb, 'dev-test', now())",
+                UUID.randomUUID(), taskId, version, action, afterJson);
+    }
+
+    private UUID seedTask(UUID userId, String title) {
+        UUID fragmentId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO message_fragment (id, user_id, source_id, text, fingerprint, prefiltered, truncated, metadata, captured_at, created_at) "
+                        + "VALUES (?, ?, 'MANUAL', ?, ?, true, false, '{}'::jsonb, now(), now())",
+                fragmentId, userId, title, "fp:v1:" + UUID.randomUUID().toString().replace("-", ""));
+        UUID taskId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO task (id, user_id, source_message_id, title, type, confidence, status, evidence, version, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, '取件', 0.90, 'CONFIRMED', '{}'::jsonb, 0, now(), now())",
+                taskId, userId, fragmentId, title);
+        return taskId;
+    }
+
+    private Session newSession() throws Exception {
+        String phone = "135" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
+        mockMvc.perform(post("/api/v1/auth/sms-code").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"phone\":\"" + phone + "\"}")).andExpect(status().isOk());
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\",\"code\":\"123456\",\"deviceId\":\"dev-rev\",\"platform\":\"Web\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String token = objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("accessToken").asString();
+        MvcResult me = mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        UUID userId = UUID.fromString(objectMapper.readTree(me.getResponse().getContentAsString())
+                .path("data").path("userId").asString());
+        return new Session(token, userId);
+    }
+
+    private record Session(String accessToken, UUID userId) {
+    }
+}
