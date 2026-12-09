@@ -10,6 +10,7 @@ import com.soothingtech.glean.plan.domain.Plan;
 import com.soothingtech.glean.plan.domain.PlanRepository;
 import com.soothingtech.glean.remind.app.ReminderService;
 import com.soothingtech.glean.task.facade.TaskQueryFacade;
+import com.soothingtech.glean.task.facade.TaskStatusFacade;
 import com.soothingtech.glean.task.facade.TaskView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,15 +59,19 @@ public class PlanService {
     private final TaskQueryFacade taskQueryFacade;
     private final ConsentFacade consentFacade;
     private final ReminderService reminderService;
+    /** #41 与任务状态的接缝：排程成功后把任务标为已排程 */
+    private final TaskStatusFacade taskStatusFacade;
 
     public PlanService(PlanRepository planRepository,
                        TaskQueryFacade taskQueryFacade,
                        ConsentFacade consentFacade,
-                       ReminderService reminderService) {
+                       ReminderService reminderService,
+                       TaskStatusFacade taskStatusFacade) {
         this.planRepository = planRepository;
         this.taskQueryFacade = taskQueryFacade;
         this.consentFacade = consentFacade;
         this.reminderService = reminderService;
+        this.taskStatusFacade = taskStatusFacade;
     }
 
     /** 重排：把所有可排任务重新放一遍，旧方案标为被取代（不删除，保留历史） */
@@ -98,6 +103,7 @@ public class PlanService {
         OffsetDateTime now = OffsetDateTime.now(Times.ZONE).withSecond(0).withNano(0);
         OffsetDateTime horizonEnd = now.plusDays(HORIZON_DAYS);
         List<PlanView> result = new ArrayList<>();
+        List<UUID> scheduledTaskIds = new ArrayList<>();
 
         for (TaskView task : candidates) {
             OffsetDateTime earliestRaw = task.windowStart() != null && task.windowStart().isAfter(now)
@@ -129,7 +135,17 @@ public class PlanService {
             Plan saved = planRepository.saveAndFlush(plan);
             registerReminderQuietly(userId, saved, task);
             busy.add(new Interval(start, end));
+            scheduledTaskIds.add(task.id());
             result.add(toView(saved, task.title()));
+        }
+
+        // 排程成功 → 任务进入 SCHEDULED（失败只告警，不影响排程本身）
+        if (!scheduledTaskIds.isEmpty()) {
+            try {
+                taskStatusFacade.markScheduled(userId, scheduledTaskIds);
+            } catch (RuntimeException e) {
+                log.warn("把任务标为已排程失败，排程结果保留: {}", e.getMessage());
+            }
         }
         return result;
     }
@@ -180,7 +196,7 @@ public class PlanService {
         }
 
         Plan current = planRepository.findByIdAndUserIdAndSupersededByIsNull(planId, userId)
-                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "方案不存在或已被取代"));
+                .orElseThrow(() -> new BizException(ErrorCodes.PLAN_NOT_FOUND, 404, "方案不存在或已被取代"));
         if (expectedVersion != null && expectedVersion != current.getVersion()) {
             throw new BizException(ErrorCodes.VERSION_CONFLICT, 409,
                     "版本冲突：期望 " + expectedVersion + "，实际 " + current.getVersion());
@@ -193,7 +209,7 @@ public class PlanService {
             OffsetDateTime otherStart = Times.of(other.getStartAt());
             OffsetDateTime otherEnd = Times.of(other.getEndAt());
             if (start.isBefore(otherEnd) && end.isAfter(otherStart)) {
-                throw new BizException(ErrorCodes.VERSION_CONFLICT, 409,
+                throw new BizException(ErrorCodes.PLAN_CONFLICT, 409,
                         "与新时段有冲突：该时段已被另一条安排占用");
             }
         }

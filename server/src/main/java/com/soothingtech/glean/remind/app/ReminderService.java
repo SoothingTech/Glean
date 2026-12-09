@@ -201,9 +201,9 @@ public class ReminderService {
         }
         Reminder reminder = repository.findById(reminderId)
                 .filter(r -> r.getUserId().equals(userId))
-                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "提醒不存在或无权访问"));
+                .orElseThrow(() -> new BizException(ErrorCodes.REMINDER_NOT_FOUND, 404, "提醒不存在或无权访问"));
         if (Reminder.STATE_CANCELLED.equals(reminder.getState())) {
-            throw new BizException(ErrorCodes.TASK_ILLEGAL_TRANSITION, 409, "提醒已取消，不能再确认");
+            throw new BizException(ErrorCodes.REMINDER_ALREADY_CANCELLED, 409, "提醒已取消，不能再确认");
         }
         reminder.markAcked(result);
         repository.save(reminder);

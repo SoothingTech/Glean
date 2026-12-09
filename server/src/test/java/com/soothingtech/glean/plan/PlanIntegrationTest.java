@@ -198,6 +198,24 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    /** #41 与任务状态接缝：排程成功后任务进入 SCHEDULED（评审 S2） */
+    @Test
+    void scheduledTaskMovesToScheduledStatus() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "状态联动", day, day.plusHours(1), "CONFIRMED");
+
+        replan(s);
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM task WHERE id = ?", String.class, task)).isEqualTo("SCHEDULED");
+        // 修订记录里能查到这次系统迁移
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM task_revision WHERE task_id = ? AND actor = 'system:plan'",
+                Integer.class, task)).isEqualTo(1);
+        cleanup();
+    }
+
     /** 评审 S1：旧行的 superseded_by 必须指向新方案，而不只是"非空" */
     @Test
     void supersededPlanPointsToNewPlan() throws Exception {
