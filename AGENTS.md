@@ -70,6 +70,7 @@ uvicorn app:app --host 0.0.0.0 --port 8001
   重跑前 reset 库并执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，可显著减少偶发失败。
 - **不要用「只在未合入分支上存在」的锚点做字符串替换**：本仓库已两次出现替换静默失效
   （路由挂载、Controller 端点各一次）。替换后必须校验锚点存在，并用构建产物/接口实调验证。
+
 ## Backend gotchas
 
 - This is **Spring Boot 4.2**, not 3.x (docs still say 3.2). Use Boot 4 starter names such as `spring-boot-starter-webmvc`. Jackson is Jackson 3: import `tools.jackson.databind.*`, not `com.fasterxml.jackson.*`.
