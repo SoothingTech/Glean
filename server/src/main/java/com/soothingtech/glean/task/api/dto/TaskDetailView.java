@@ -20,6 +20,7 @@ public record TaskDetailView(
         OffsetDateTime windowEnd,
         OffsetDateTime deadline,
         UUID placeId,
+        String placeName,
         BigDecimal confidence,
         String status,
         String statusLabel,

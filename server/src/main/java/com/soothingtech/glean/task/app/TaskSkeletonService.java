@@ -106,7 +106,7 @@ public class TaskSkeletonService {
         // 时间以消息捕获时间为基准，而不是 now()：补投的旧消息也要算对（#31）
         java.time.OffsetDateTime basis = fragment.get().capturedAt() != null
                 ? fragment.get().capturedAt() : capturedAt;
-        Draft draft = extractSafely(originText, basis, messageId, fingerprintForLog);
+        Draft draft = extractSafely(originText, basis, userId, messageId, fingerprintForLog);
         mergeEvidence(evidence, draft);
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
@@ -120,6 +120,8 @@ public class TaskSkeletonService {
         task.setDeadline(draft.deadline());
         // 没有时间 → 列写 null（表示"没有时间"），而不是 UNKNOWN 这种伪值（评审非阻塞 8）
         task.setTimePrecision(hasTime(draft) ? draft.timePrecision().code() : null);
+        // 地点：只有唯一命中才写 place_id；多候选/未命中保持 null，候选与原文留在 evidence（#32）
+        task.setPlaceId(draft.placeId());
 
         try {
             taskRepository.saveAndFlush(task);
@@ -141,9 +143,9 @@ public class TaskSkeletonService {
      * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
      */
     private Draft extractSafely(String originText, java.time.OffsetDateTime capturedAt,
-                               UUID messageId, String fingerprint) {
+                               UUID userId, UUID messageId, String fingerprint) {
         try {
-            return ruleExtractor.extract(originText, capturedAt);
+            return ruleExtractor.extract(originText, capturedAt, userId);
         } catch (EvidenceOutOfRangeException e) {
             // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
             log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
@@ -162,6 +164,9 @@ public class TaskSkeletonService {
         evidence.put("confidenceParts", draft.confidenceParts());
         evidence.put("degraded", draft.degraded());
         evidence.put("timePrecision", hasTime(draft) ? draft.timePrecision().code() : null);
+        if (draft.placeMatch() != null && !draft.placeMatch().evidence().isEmpty()) {
+            evidence.put("place", draft.placeMatch().evidence());
+        }
         if (draft.degraded()) {
             evidence.put("degradedReason", draft.degradedReason());
         }

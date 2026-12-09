@@ -112,6 +112,7 @@ public class TaskQueryService implements TaskQueryFacade {
                 Times.of(task.getWindowEnd()),
                 Times.of(task.getDeadline()),
                 task.getPlaceId(),
+                placeNameOf(task),
                 task.getConfidence(),
                 task.getStatus().code(),
                 task.getStatus().label(),
@@ -224,6 +225,20 @@ public class TaskQueryService implements TaskQueryFacade {
         return flat;
     }
 
+    /** 地点名从 task.evidence.place 取（#32 对齐结果），没有则返回 null */
+    @SuppressWarnings("unchecked")
+    private static String placeNameOf(Task task) {
+        if (task.getPlaceId() == null || task.getEvidence() == null) {
+            return null;
+        }
+        Object place = task.getEvidence().get("place");
+        if (place instanceof Map<?, ?> map) {
+            Object name = map.get("alignedName");
+            return name == null ? null : String.valueOf(name);
+        }
+        return null;
+    }
+
     private static TaskSourceView toSource(MessageFragment fragment) {
         if (fragment == null) {
             return null;
@@ -246,6 +261,7 @@ public class TaskQueryService implements TaskQueryFacade {
                 Times.of(task.getWindowEnd()),
                 Times.of(task.getDeadline()),
                 task.getPlaceId(),
+                placeNameOf(task),
                 task.getConfidence(),
                 task.getStatus().code(),
                 task.getStatus().label(),
@@ -268,6 +284,7 @@ public class TaskQueryService implements TaskQueryFacade {
                 Times.of(task.getWindowEnd()),
                 Times.of(task.getDeadline()),
                 task.getPlaceId(),
+                placeNameOf(task),
                 task.getConfidence() == null ? 0.0 : task.getConfidence().doubleValue(),
                 task.getStatus().code(),
                 task.getEvidence() == null ? Map.of() : task.getEvidence(),

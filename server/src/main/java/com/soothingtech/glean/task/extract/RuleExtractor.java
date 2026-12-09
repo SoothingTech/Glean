@@ -51,25 +51,33 @@ public class RuleExtractor {
 
     private final RulePrefilter rulePrefilter;
     private final TimeExpressionParser timeParser;
+    private final PlaceAligner placeAligner;
     private final double exactScore;
 
-    /** 纯单测/默认构造：阈值取 {@link #DEFAULT_EXACT_SCORE}，不做时间解析 */
+    /** 纯单测/默认构造：阈值取 {@link #DEFAULT_EXACT_SCORE}，不做时间解析与地点对齐 */
     public RuleExtractor(RulePrefilter rulePrefilter) {
-        this(rulePrefilter, null, DEFAULT_EXACT_SCORE);
+        this(rulePrefilter, null, null, DEFAULT_EXACT_SCORE);
     }
 
-    /** 纯单测：指定阈值，不做时间解析 */
+    /** 纯单测：指定阈值，不做时间解析与地点对齐 */
     public RuleExtractor(RulePrefilter rulePrefilter, double exactScore) {
-        this(rulePrefilter, null, exactScore);
+        this(rulePrefilter, null, null, exactScore);
+    }
+
+    /** 纯单测：只带时间解析（不带地点对齐） */
+    public RuleExtractor(RulePrefilter rulePrefilter, TimeExpressionParser timeParser) {
+        this(rulePrefilter, timeParser, null, DEFAULT_EXACT_SCORE);
     }
 
     /** Spring 注入用：多个构造函数时必须显式标注，否则 Spring 找不到"默认构造函数"而启动失败 */
     @Autowired
     public RuleExtractor(RulePrefilter rulePrefilter,
                          TimeExpressionParser timeParser,
+                         PlaceAligner placeAligner,
                          @Value("${glean.task.extract.exact-score:0.85}") double exactScore) {
         this.rulePrefilter = rulePrefilter;
         this.timeParser = timeParser;
+        this.placeAligner = placeAligner;
         this.exactScore = exactScore;
     }
 
@@ -82,22 +90,28 @@ public class RuleExtractor {
      * 抽取一条文本。任何"识别不出"的情况都走降级而不是抛异常；
      * 只有证据区间越界（即代码自身算错）才抛 {@link EvidenceOutOfRangeException}。
      */
-    /** 不带基准时间：只做类型/标题，时间一律 UNKNOWN */
+    /** 不带基准时间与用户：只做类型/标题，时间一律 UNKNOWN，地点一律未命中 */
     public Draft extract(String text) {
-        return extract(text, null);
+        return extract(text, null, null);
+    }
+
+    /** 不带用户：地点无法对齐（没有词典归属），一律未命中 */
+    public Draft extract(String text, java.time.OffsetDateTime capturedAt) {
+        return extract(text, capturedAt, null);
     }
 
     /**
      * 抽取一条文本，时间以 {@code capturedAt} 为基准（#31）。
      * 任何"识别不出"的情况都走降级而不是抛异常。
      */
-    public Draft extract(String text, java.time.OffsetDateTime capturedAt) {
+    public Draft extract(String text, java.time.OffsetDateTime capturedAt, java.util.UUID userId) {
         Map<String, EvidenceSpan> evidence = new LinkedHashMap<>();
         if (text == null || text.isBlank()) {
             return Draft.degraded("EMPTY_TEXT", evidence);
         }
 
         TimeRange time = parseTimeSafely(text, capturedAt);
+        PlaceMatch place = alignPlaceSafely(text, userId);
 
         RulePrefilter.PrefilterResult result;
         try {
@@ -105,13 +119,13 @@ public class RuleExtractor {
         } catch (RuntimeException e) {
             // B5：主抽取路径不得静默吞异常——保留栈，便于定位
             log.warn("规则初筛执行失败，降级为无类型 textLength={}", codePointLength(text), e);
-            return Draft.degraded("PREFILTER_UNAVAILABLE", evidence, time);
+            return Draft.degraded("PREFILTER_UNAVAILABLE", evidence, time, place);
         }
 
         TaskType type = resolveType(text, result.suggestedType(), evidence);
         if (type == null) {
-            // 未命中词典：不猜类型、不编标题（时间仍可保留）
-            return Draft.degraded("LEXICON_MISS", evidence, time);
+            // 未命中词典：不猜类型、不编标题（时间与地点仍可保留）
+            return Draft.degraded("LEXICON_MISS", evidence, time, place);
         }
 
         // B1：判出类型但找不到证据区间时，不能仍然给满分
@@ -132,14 +146,27 @@ public class RuleExtractor {
         if (title == null) {
             parts.put("c_title", 0.0);
             return new Draft(type, null, evidence, parts, "TITLE_UNAVAILABLE",
-                    typeEvidenceMissing, time.windowStart(), time.windowEnd(), time.deadline(), time.precision());
+                    typeEvidenceMissing, time.windowStart(), time.windowEnd(), time.deadline(), time.precision(),
+                    place.placeId(), place.name(), place);
         }
         // B2：只用真实的"是否被截断"判断，不再拿长度差猜
         parts.put("c_title", title.truncated() ? C_TITLE_TRUNCATED : C_TITLE_EXACT);
 
         Draft draft = new Draft(type, title.text(), evidence, parts, null,
-                typeEvidenceMissing, null, null, null, TimePrecision.UNKNOWN);
-        return draft.withTime(time, null);
+                typeEvidenceMissing, null, null, null, TimePrecision.UNKNOWN, null, null, PlaceMatch.none());
+        return draft.withTime(time, null).withPlace(place);
+    }
+
+    /** 地点对齐失败绝不导致任务丢失：一律按"未命中"处理 */
+    private PlaceMatch alignPlaceSafely(String text, java.util.UUID userId) {
+        if (placeAligner == null || userId == null) {
+            return PlaceMatch.none();
+        }
+        try {
+            return placeAligner.align(text, userId);
+        } catch (RuntimeException e) {
+            return PlaceMatch.none();
+        }
     }
 
     /** 时间解析失败绝不导致任务丢失：一律按"说不清"处理 */

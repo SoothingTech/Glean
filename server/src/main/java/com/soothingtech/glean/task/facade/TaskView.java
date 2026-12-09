@@ -16,6 +16,7 @@ public record TaskView(
         OffsetDateTime windowEnd,
         OffsetDateTime deadline,
         UUID placeId,
+        String placeName,
         double confidence,
         String status,
         Map<String, Object> evidence,

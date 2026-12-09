@@ -14,6 +14,7 @@ public record TaskListItemView(
         OffsetDateTime windowEnd,
         OffsetDateTime deadline,
         UUID placeId,
+        String placeName,
         BigDecimal confidence,
         String status,
         String statusLabel,
