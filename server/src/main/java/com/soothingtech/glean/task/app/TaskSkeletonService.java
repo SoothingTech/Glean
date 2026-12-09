@@ -123,6 +123,13 @@ public class TaskSkeletonService {
         // MINUTE/HOUR/DAY 是「说得清」的确定值，RANGE 只能框范围，UNKNOWN 视为没有时间分项
         java.util.Map<String, Double> weights = triageProperties.getWeights();
         java.util.Map<String, Double> parts = new java.util.LinkedHashMap<>(draft.confidenceParts());
+        // #32 起 extractor 总会写 c_place（未命中写 0）。「没提到地点」不等于「地点判不准」：
+        // 前者不应拉低总分，否则每条没提地点的任务都会被稀释（0.96 → 0.72）。
+        // 判据：值为 0 且没有对齐出 placeId → 视为缺失分项，交给归一化跳过。
+        Double placePart = parts.get("c_place");
+        if (placePart != null && placePart == 0.0 && draft.placeId() == null) {
+            parts.remove("c_place");
+        }
         Double timeConfidence = confidenceForPrecision(draft.timePrecision());
         if (timeConfidence != null) {
             parts.put("c_time", timeConfidence);
