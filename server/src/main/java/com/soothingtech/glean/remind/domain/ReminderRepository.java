@@ -15,6 +15,10 @@ public interface ReminderRepository extends JpaRepository<Reminder, UUID> {
 
     List<Reminder> findByIdIn(java.util.Collection<UUID> ids);
 
+    /** 抑制规则用：某任务在区间内已「已投递」的提醒（用于每日上限与去重） */
+    List<Reminder> findByTaskIdAndStateAndResultAndTriggerAtBetweenOrderByTriggerAtDesc(
+            UUID taskId, String state, String result, OffsetDateTime from, OffsetDateTime to);
+
     /** 对账：已到点但仍处于指定状态的提醒 */
     List<Reminder> findByTriggerAtLessThanEqualAndState(OffsetDateTime triggerAt, String state);
 }

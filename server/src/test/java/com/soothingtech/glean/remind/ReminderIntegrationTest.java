@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
@@ -32,7 +33,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * 提醒骨架（#46）：排程后自动注册触发器；到点投递并回写结果；确认回执幂等。
  */
+/**
+ * 提醒投递/取消/延期。免打扰时段会改变投递预期，这里显式关闭（起止相同 = 关闭），
+ * 免打扰本身由 {@link ReminderQuietHoursIntegrationTest} 覆盖。
+ */
 @SpringBootTest
+@TestPropertySource(properties = {
+        "glean.remind.suppress.quiet-start=00:00",
+        "glean.remind.suppress.quiet-end=00:00"
+})
 class ReminderIntegrationTest {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");

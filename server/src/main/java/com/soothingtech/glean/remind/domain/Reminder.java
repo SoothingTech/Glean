@@ -20,6 +20,8 @@ public class Reminder {
     public static final String RESULT_DELIVERED = "DELIVERED";
     public static final String RESULT_ACKED = "ACKED";
     public static final String RESULT_IGNORED = "IGNORED";
+    /** 被抑制规则拦下：不发通知，只留记录（5.3.5） */
+    public static final String RESULT_SUPPRESSED = "SUPPRESSED";
 
     @Id
     @Column(name = "id", nullable = false)

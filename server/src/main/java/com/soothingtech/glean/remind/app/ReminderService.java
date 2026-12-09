@@ -7,6 +7,7 @@ import com.soothingtech.glean.common.ErrorCodes;
 import com.soothingtech.glean.common.Times;
 import com.soothingtech.glean.remind.api.dto.ReminderView;
 import com.soothingtech.glean.remind.domain.Reminder;
+import com.soothingtech.glean.remind.config.RemindSuppressProperties;
 import com.soothingtech.glean.remind.domain.ReminderRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
+import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -57,13 +59,17 @@ public class ReminderService {
     private final ReminderRepository repository;
     private final StringRedisTemplate redis;
     private final ConsentFacade consentFacade;
+    /** #48：免打扰 / 每日上限 / 去重 */
+    private final RemindSuppressProperties suppressProperties;
 
     public ReminderService(ReminderRepository repository,
                            StringRedisTemplate redis,
-                           ConsentFacade consentFacade) {
+                           ConsentFacade consentFacade,
+                           RemindSuppressProperties suppressProperties) {
         this.repository = repository;
         this.redis = redis;
         this.consentFacade = consentFacade;
+        this.suppressProperties = suppressProperties;
     }
 
     /**
@@ -133,9 +139,17 @@ public class ReminderService {
         for (Reminder reminder : repository.findByIdIn(ids)) {
             known.add(reminder.getId());
             if (Reminder.STATE_ARMED.equals(reminder.getState())) {
-                reminder.markSent(Reminder.RESULT_DELIVERED);
+                String suppressReason = suppressReason(reminder, OffsetDateTime.now());
+                if (suppressReason == null) {
+                    reminder.markSent(Reminder.RESULT_DELIVERED);
+                    log.debug("提醒已投递 reminderId={} taskId={}", reminder.getId(), reminder.getTaskId());
+                } else {
+                    // 被抑制：不发通知，只留记录（日历仍能看到），便于统计忽略率
+                    reminder.markSent(Reminder.RESULT_SUPPRESSED);
+                    log.info("提醒被抑制 reminderId={} taskId={} reason={}",
+                            reminder.getId(), reminder.getTaskId(), suppressReason);
+                }
                 repository.save(reminder);
-                log.debug("提醒已投递 reminderId={} taskId={}", reminder.getId(), reminder.getTaskId());
             }
         }
         // 无论是已投递、已取消，还是行已不存在（级联删除），都出队
@@ -237,6 +251,52 @@ public class ReminderService {
                 snoozeUntil, current.getChannel()));
         enqueue(next.getId(), snoozeUntil);
         return toView(next);
+    }
+
+    /**
+     * 抑制判定（#48）：返回抑制原因，null 表示可以正常投递。
+     *
+     * <ol>
+     *   <li>免打扰时段：只做日历标记，不发通知</li>
+     *   <li>每任务每日投递上限</li>
+     *   <li>同一任务短时间去重</li>
+     * </ol>
+     */
+    private String suppressReason(Reminder reminder, OffsetDateTime now) {
+        LocalTime localTime = now.atZoneSameInstant(ZONE).toLocalTime();
+        if (inQuietHours(localTime)) {
+            return "QUIET_HOURS";
+        }
+        OffsetDateTime dayStart = now.atZoneSameInstant(ZONE).toLocalDate()
+                .atStartOfDay(ZONE).toOffsetDateTime();
+        OffsetDateTime dayEnd = dayStart.plusDays(1);
+        List<Reminder> deliveredToday = repository
+                .findByTaskIdAndStateAndResultAndTriggerAtBetweenOrderByTriggerAtDesc(
+                        reminder.getTaskId(), Reminder.STATE_SENT, Reminder.RESULT_DELIVERED, dayStart, dayEnd);
+        if (deliveredToday.size() >= suppressProperties.getMaxPerTaskPerDay()) {
+            return "DAILY_CAP";
+        }
+        OffsetDateTime dedupeFrom = now.minusMinutes(suppressProperties.getDedupeMinutes());
+        boolean recentlyDelivered = deliveredToday.stream()
+                .anyMatch(r -> r.getTriggerAt().isAfter(dedupeFrom));
+        if (recentlyDelivered) {
+            return "DEDUPE";
+        }
+        return null;
+    }
+
+    /** 免打扰时段判定；支持跨零点（如 23:00–07:00） */
+    private boolean inQuietHours(LocalTime localTime) {
+        LocalTime start = suppressProperties.getQuietStart();
+        LocalTime end = suppressProperties.getQuietEnd();
+        if (start == null || end == null || start.equals(end)) {
+            return false;   // 起止相同表示关闭免打扰
+        }
+        if (start.isBefore(end)) {
+            return !localTime.isBefore(start) && localTime.isBefore(end);
+        }
+        // 跨零点
+        return !localTime.isBefore(start) || localTime.isBefore(end);
     }
 
     private void enqueue(UUID reminderId, OffsetDateTime triggerAt) {
