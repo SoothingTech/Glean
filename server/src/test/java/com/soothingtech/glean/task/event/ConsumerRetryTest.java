@@ -19,6 +19,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -34,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>断言只针对本用例自己写入的那条 recordId，不受其他用例/后台调度遗留记录影响。
  */
+@TestPropertySource(properties = "glean.task.consumer-enabled=true")
 @SpringBootTest
 @ActiveProfiles("test")
 class ConsumerRetryTest {

@@ -18,6 +18,7 @@ import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfig
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -44,6 +45,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>用真实的 PostgreSQL 与 Redis；数据源指向独立库 glean_task_test（application-test.yml）。
  */
+@TestPropertySource(properties = "glean.task.consumer-enabled=true")
 @SpringBootTest
 @ActiveProfiles("test")
 class TaskSkeletonIntegrationTest {

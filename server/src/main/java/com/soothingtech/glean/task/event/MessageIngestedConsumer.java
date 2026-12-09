@@ -70,6 +70,8 @@ public class MessageIngestedConsumer {
 
     /** 实际使用的消费组名（可能带测试后缀） */
     private final String groupName;
+    /** 仅测试用：关掉可避免同一 JVM 内多个上下文的后台消费者互相抢消息 */
+    private final boolean consumerEnabled;
 
     /** pending 空闲多久后允许 claim 重试 */
     private final long claimIdleMillis;
@@ -81,11 +83,13 @@ public class MessageIngestedConsumer {
                                    TaskSkeletonService skeletonService,
                                    @Value("${glean.task.consumer-group-suffix:${GLEAN_TASK_GROUP_SUFFIX:}}") String groupSuffix,
                                    @Value("${glean.task.claim-idle-seconds:60000}") long claimIdleMillis,
-                                   @Value("${glean.task.max-delivery-attempts:3}") int maxDeliveryAttempts) {
+                                   @Value("${glean.task.max-delivery-attempts:3}") int maxDeliveryAttempts,
+            @Value("${glean.task.consumer-enabled:true}") boolean consumerEnabled) {
         this.redis = redis;
         this.skeletonService = skeletonService;
         this.claimIdleMillis = claimIdleMillis;
         this.maxDeliveryAttempts = maxDeliveryAttempts;
+        this.consumerEnabled = consumerEnabled;
         this.groupName = groupSuffix == null || groupSuffix.isBlank()
                 ? GROUP_NAME
                 : GROUP_NAME + "-" + groupSuffix.trim();
@@ -107,6 +111,9 @@ public class MessageIngestedConsumer {
 
     @Scheduled(fixedDelay = 2000)
     public void pollStream() {
+        if (!consumerEnabled) {
+            return;
+        }
         try {
             // 1. 先回收超时未 ack 的记录（消费失败的重试通道）
             reclaimStalePending();
