@@ -82,6 +82,7 @@ public class IngestSourceStateEntity {
         OffsetDateTime now = OffsetDateTime.now();
         this.connectedAt = now;
         this.lastHeartbeatAt = now;
+        this.statusNote = "已连接";
         this.updatedAt = now;
     }
 
@@ -97,7 +98,11 @@ public class IngestSourceStateEntity {
         OffsetDateTime now = OffsetDateTime.now();
         this.lastMessageAt = capturedAt == null ? now : capturedAt;
         this.lastHeartbeatAt = now;
-        this.connectedAt = now;
+        // 只有存在连接通道的来源，收消息才能作为「已连接」的证据；
+        // 微信/手动/通知只有「启用」概念，停在 READY。
+        if (sourceId.hasConnectionChannel()) {
+            this.connectedAt = now;
+        }
         this.updatedAt = now;
     }
 

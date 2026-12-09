@@ -627,7 +627,9 @@ public class IngestApplicationService {
                 message = "需开启 " + type.requiredConsent().name() + " 授权";
             } else if (!enabled) {
                 status = "DISABLED";
-                message = "已停用，消息将被拒绝；可点「恢复上线」重新启用";
+                message = type.isBot()
+                        ? "已停用，消息将被拒绝；可点「恢复上线」重新启用"
+                        : "已停用";
             } else if (connected) {
                 status = "CONNECTED";
                 message = state != null && state.getStatusNote() != null && !state.getStatusNote().isBlank()
