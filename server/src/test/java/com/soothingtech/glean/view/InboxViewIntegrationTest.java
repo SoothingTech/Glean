@@ -14,18 +14,18 @@ import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 收件箱投影（#50）：投影只读、字段正确、能带出来源原文、支持按状态筛选。
- *
- * <p>直接向库里写入片段与任务，避免依赖异步事件链路，把断言聚焦在投影本身。
+ * 收件箱投影（#50）：kind 取 card、只读、授权门禁、跨用户原文隔离。
  */
 @SpringBootTest
 class InboxViewIntegrationTest {
@@ -56,12 +56,11 @@ class InboxViewIntegrationTest {
         UUID taskId = seedTask(session.userId(), fragmentId, text, "CANDIDATE");
         try {
             JsonNode data = inbox(session.accessToken(), null);
-            assertThat(data.path("kind").asString()).isEqualTo("inbox");
+            assertThat(data.path("kind").asString()).isEqualTo("card");   // 冻结枚举：card = 收件箱
+            assertThat(data.path("range").isNull()).isTrue();
 
             JsonNode items = data.path("items");
-            assertThat(items.isArray()).isTrue();
             assertThat(items.size()).isEqualTo(1);
-
             JsonNode item = items.get(0);
             assertThat(item.path("taskId").asString()).isEqualTo(taskId.toString());
             assertThat(item.path("title").asString()).isEqualTo(text);
@@ -78,25 +77,70 @@ class InboxViewIntegrationTest {
         UUID fragmentId = seedFragment(session.userId(), "周五前把书还了");
         UUID taskId = seedTask(session.userId(), fragmentId, "周五前把书还了", "CANDIDATE");
         try {
-            // 默认收件箱含候选与待确认两档
             assertThat(inbox(session.accessToken(), null).path("items").size()).isEqualTo(1);
-            // 只筛待确认：候选任务不应出现
             assertThat(inbox(session.accessToken(), "PENDING_CONFIRM").path("items").size()).isZero();
 
             jdbcTemplate.update("UPDATE task SET status = 'PENDING_CONFIRM' WHERE id = ?", taskId);
 
             assertThat(inbox(session.accessToken(), "PENDING_CONFIRM").path("items").size()).isEqualTo(1);
-            // 待确认不再属于候选档
             assertThat(inbox(session.accessToken(), "CANDIDATE").path("items").size()).isZero();
         } finally {
             cleanup(taskId, fragmentId);
         }
     }
 
+    @Test
+    void crossUserSourceTextIsNotLeaked() throws Exception {
+        Session owner = newSession();
+        Session other = newSession();
+        // 片段属于 other，任务属于 owner：投影时原文必须取不到（而不是返回别人的原文）
+        UUID fragmentId = seedFragment(other.userId(), "别人的原文");
+        UUID taskId = seedTask(owner.userId(), fragmentId, "任务属于我", "CANDIDATE");
+        try {
+            JsonNode items = inbox(owner.accessToken(), null).path("items");
+            assertThat(items.size()).isEqualTo(1);
+            assertThat(items.get(0).path("sourceText").isNull()).isTrue();
+        } finally {
+            cleanup(taskId, fragmentId);
+        }
+    }
+
+    @Test
+    void projectionDoesNotMutateTask() throws Exception {
+        Session session = newSession();
+        UUID fragmentId = seedFragment(session.userId(), "读侧不应改数据");
+        UUID taskId = seedTask(session.userId(), fragmentId, "读侧不应改数据", "CANDIDATE");
+        try {
+            Map<String, Object> before = jdbcTemplate.queryForMap(
+                    "SELECT status, version, updated_at FROM task WHERE id = ?", taskId);
+            inbox(session.accessToken(), null);
+            Map<String, Object> after = jdbcTemplate.queryForMap(
+                    "SELECT status, version, updated_at FROM task WHERE id = ?", taskId);
+            assertThat(after).isEqualTo(before);
+        } finally {
+            cleanup(taskId, fragmentId);
+        }
+    }
+
+    @Test
+    void inboxRequiresL1Consent() throws Exception {
+        Session session = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + session.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\"}"))
+                .andExpect(status().isOk());
+
+        MvcResult res = mockMvc.perform(get("/api/v1/views/inbox")
+                        .header("Authorization", "Bearer " + session.accessToken()))
+                .andReturn();
+        assertThat(res.getResponse().getStatus()).isEqualTo(403);
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString()).path("code").asString())
+                .isEqualTo("E5005");
+    }
+
     private JsonNode inbox(String token, String status) throws Exception {
-        String url = status == null
-                ? "/api/v1/views/inbox"
-                : "/api/v1/views/inbox?status=" + status;
+        String url = status == null ? "/api/v1/views/inbox" : "/api/v1/views/inbox?status=" + status;
         MvcResult res = mockMvc.perform(get(url).header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andReturn();

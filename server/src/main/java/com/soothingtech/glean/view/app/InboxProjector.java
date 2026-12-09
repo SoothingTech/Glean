@@ -11,10 +11,13 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /**
- * 收件箱投影（#50）：把「等待用户拍板」的任务投影成卡片数据。
+ * 收件箱投影（#50）。kind 取 {@code ViewKind.card}——
+ * 设计 5.3.6 中「卡片 = 收件箱（CANDIDATE/PENDING_CONFIRM）」，与冻结枚举一致。
  *
  * <p>视图层只读：不修改任何状态，写操作一律回到任务中心。
  */
@@ -38,28 +41,38 @@ public class InboxProjector {
     public ViewShell<InboxItemView> inbox(UUID userId, String status, Integer limit) {
         int size = limit == null || limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
         List<TaskView> tasks = queryTasks(userId, status, size);
-        List<InboxItemView> items = tasks.stream().map(task -> toItem(userId, task)).toList();
-        return new ViewShell<>("inbox", items, null);
+
+        // 批量取原文，避免 1+N（此前每条任务一次 findById，各自开事务）
+        List<UUID> messageIds = tasks.stream()
+                .map(TaskView::sourceMessageId)
+                .filter(java.util.Objects::nonNull)
+                .toList();
+        Map<UUID, MessageFragment> fragments = messageQueryFacade.byIds(userId, messageIds);
+
+        List<InboxItemView> items = tasks.stream()
+                .map(task -> toItem(task, fragments))
+                .toList();
+        return new ViewShell<>("card", null, items, null);
     }
 
     private List<TaskView> queryTasks(UUID userId, String status, int size) {
         if (status != null && !status.isBlank()) {
-            return taskQueryFacade.query(userId, status.trim().toUpperCase(), size);
+            return taskQueryFacade.query(userId, status.trim().toUpperCase(Locale.ROOT), size);
         }
         List<TaskView> merged = new ArrayList<>();
         for (String candidate : DEFAULT_STATUSES) {
             merged.addAll(taskQueryFacade.query(userId, candidate, size));
         }
+        // 与门面同序：createdAt DESC, id DESC
         merged.sort(Comparator.comparing(TaskView::createdAt,
-                Comparator.nullsLast(Comparator.reverseOrder())));
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(TaskView::id, Comparator.reverseOrder()));
         return merged.size() > size ? merged.subList(0, size) : merged;
     }
 
-    private InboxItemView toItem(UUID userId, TaskView task) {
-        String sourceText = messageQueryFacade.byId(task.sourceMessageId())
-                .filter(fragment -> sameUser(fragment, userId))
-                .map(MessageFragment::text)
-                .orElse(null);
+    private InboxItemView toItem(TaskView task, Map<UUID, MessageFragment> fragments) {
+        MessageFragment fragment = task.sourceMessageId() == null ? null : fragments.get(task.sourceMessageId());
+        String sourceText = fragment == null ? null : fragment.text();
         return new InboxItemView(
                 task.id(),
                 task.title(),
@@ -73,9 +86,5 @@ public class InboxProjector {
                 sourceText,
                 task.version(),
                 task.createdAt());
-    }
-
-    private static boolean sameUser(MessageFragment fragment, UUID userId) {
-        return fragment != null && fragment.userId() != null && fragment.userId().equals(userId);
     }
 }
