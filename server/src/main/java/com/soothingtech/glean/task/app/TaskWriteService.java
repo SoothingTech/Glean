@@ -204,8 +204,13 @@ public class TaskWriteService {
                 redis.opsForStream().add(
                         org.springframework.data.redis.connection.stream.StreamRecords
                                 .mapBacked(payload).withStreamKey(taskClosedStreamKey));
+                // 裁剪单独 try：裁剪失败不能让「事件已发出」变成「发送失败」（否则会重复 XADD）
                 if (taskClosedMaxLen > 0) {
-                    redis.opsForStream().trim(taskClosedStreamKey, taskClosedMaxLen, true);
+                    try {
+                        redis.opsForStream().trim(taskClosedStreamKey, taskClosedMaxLen, true);
+                    } catch (RuntimeException trimError) {
+                        log.debug("TaskClosed 流裁剪失败（不影响发送）: {}", trimError.getMessage());
+                    }
                 }
             } catch (RuntimeException e) {
                 log.warn("发布 TaskClosed 失败 taskId={}: {}", taskId, e.getMessage());
