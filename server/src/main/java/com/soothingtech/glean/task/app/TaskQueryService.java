@@ -215,6 +215,11 @@ public class TaskQueryService implements TaskQueryFacade {
         if (inner instanceof Map<?, ?> spans) {
             spans.forEach((field, node) -> flat.put(String.valueOf(field), node));
         }
+        // #33：置信度明细也要能被解释，否则前端只看到一个数字
+        copyConfidence(stored, flat, "confidenceTotal");
+        copyConfidence(stored, flat, "confidenceParts");
+        copyConfidence(stored, flat, "confidencePartsUsed");
+        copyConfidence(stored, flat, "confidenceExplain");
         if (Boolean.TRUE.equals(stored.get("degraded"))) {
             flat.put("degraded", true);
             Object reason = stored.get("degradedReason");
@@ -237,6 +242,14 @@ public class TaskQueryService implements TaskQueryFacade {
             return name == null ? null : String.valueOf(name);
         }
         return null;
+    }
+
+    /** #33：置信度明细也要能被解释，否则前端只看到一个数字 */
+    private static void copyConfidence(Map<String, Object> stored, Map<String, Object> flat, String key) {
+        Object value = stored.get(key);
+        if (value != null) {
+            flat.put(key, value);
+        }
     }
 
     private static TaskSourceView toSource(MessageFragment fragment) {

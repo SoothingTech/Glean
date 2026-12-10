@@ -14,6 +14,9 @@ import com.soothingtech.glean.task.extract.Draft;
 import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
 import com.soothingtech.glean.task.extract.EvidenceSpan;
 import com.soothingtech.glean.task.extract.RuleExtractor;
+import com.soothingtech.glean.task.config.TriageProperties;
+import com.soothingtech.glean.task.triage.ConfidenceCalculator;
+import com.soothingtech.glean.task.triage.TriagePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -30,7 +33,8 @@ import java.util.UUID;
  * 把一条消息片段搬成一条任务，并在 #30 起接入 {@link RuleExtractor} 做规则抽取。
  *
  * <p>抽取拿得到什么就落什么：类型、标题、证据区间来自抽取结果；
- * 时间与地点仍为空（#31/#32 之前不解析）；置信度沿用 {@link #SKELETON_CONFIDENCE}（#33 再做加权）。
+ * 时间与地点仍为空（#31/#32 之前不解析）；置信度与初始状态由
+ * {@code ConfidenceCalculator} + {@code TriagePolicy} 按字段级加权算出（#33）。
  *
  * <p>表结构层面 {@code task.type} 与 {@code task.title} 都是 NOT NULL（V5__task.sql），
  * 因此"抽取未命中"不能字面留空落库，而是落一个<b>显式标记</b>：
@@ -43,9 +47,6 @@ import java.util.UUID;
 @Service
 public class TaskSkeletonService {
 
-    /** 本片固定的置信度（#33 之前不参与真实计算） */
-    public static final BigDecimal SKELETON_CONFIDENCE = new BigDecimal("0.50");
-
 
     /** 抽取未命中时的占位标题：title 列 NOT NULL，用固定文案 + evidence.degraded 区分"猜的"与"没猜出来的" */
     static final String FALLBACK_TITLE = "待识别任务";
@@ -57,17 +58,24 @@ public class TaskSkeletonService {
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
     private final RuleExtractor ruleExtractor;
+    /** #33：字段级加权置信度与三档分流 */
+    private final TriagePolicy triagePolicy;
+    private final TriageProperties triageProperties;
 
     public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
                                ConsentFacade consentFacade,
-                               RuleExtractor ruleExtractor) {
+                               RuleExtractor ruleExtractor,
+                               TriagePolicy triagePolicy,
+                               TriageProperties triageProperties) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
         this.ruleExtractor = ruleExtractor;
+        this.triagePolicy = triagePolicy;
+        this.triageProperties = triageProperties;
     }
 
     /**
@@ -111,8 +119,32 @@ public class TaskSkeletonService {
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
 
+        // #33：把 #31 的时间解析精度也计入 c_time，再按权重表归一化。
+        // MINUTE/HOUR/DAY 是「说得清」的确定值，RANGE 只能框范围，UNKNOWN 视为没有时间分项
+        java.util.Map<String, Double> weights = triageProperties.getWeights();
+        java.util.Map<String, Double> parts = new java.util.LinkedHashMap<>(draft.confidenceParts());
+        // #32 起 extractor 总会写 c_place（未命中写 0）。「没提到地点」不等于「地点判不准」：
+        // 前者不应拉低总分，否则每条没提地点的任务都会被稀释（0.96 → 0.72）。
+        // 判据：值为 0 且没有对齐出 placeId → 视为缺失分项，交给归一化跳过。
+        Double placePart = parts.get("c_place");
+        if (placePart != null && placePart == 0.0 && draft.placeId() == null) {
+            parts.remove("c_place");
+        }
+        Double timeConfidence = confidenceForPrecision(draft.timePrecision());
+        if (timeConfidence != null) {
+            parts.put("c_time", timeConfidence);
+        }
+        double confidenceValue = ConfidenceCalculator.calculate(parts, weights);
+        java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(parts, weights);
+        boolean hasTime = hasTime(draft);
+        TaskStatus initialStatus = triagePolicy.decide(confidenceValue, hasTime);
+        BigDecimal confidence = BigDecimal.valueOf(confidenceValue).setScale(2, java.math.RoundingMode.HALF_UP);
+        evidence.put("confidenceTotal", confidenceValue);
+        evidence.put("confidencePartsUsed", partsUsed);
+        evidence.put("confidenceExplain", ConfidenceCalculator.explain(parts, weights));
+
         Task task = new Task(UUID.randomUUID(), userId, messageId,
-                title, type, SKELETON_CONFIDENCE, TaskStatus.CANDIDATE, evidence);
+                title, type, confidence, initialStatus, evidence);
         // B3：降级原因必须落到 task.degraded_reason 列，列表/详情才看得到
         task.setDegradedReason(draft.degradedReason());
         task.setWindowStart(draft.windowStart());
@@ -132,8 +164,13 @@ public class TaskSkeletonService {
             log.debug("唯一索引拦下重复任务 messageId={}，回滚交上层忽略", messageId);
             throw new DuplicateTaskException(String.valueOf(messageId), e);
         }
+        // 自动入库（CONFIRMED）的任务必须能一键撤销：把 before 写成 CANDIDATE，
+        // /tasks/{id}/undo 才能据此回滚（否则 CREATED 的 before 是空 Map，撤销会 409）
+        Map<String, Object> before = initialStatus == TaskStatus.CONFIRMED
+                ? Map.of("status", TaskStatus.CANDIDATE.code())
+                : Map.of();
         revisionRepository.save(new TaskRevision(task.getId(), task.getVersion(), TaskRevision.ACTION_CREATED,
-                Map.of(), Map.of("title", task.getTitle(), "status", task.getStatus().code()),
+                before, Map.of("title", task.getTitle(), "status", task.getStatus().code()),
                 "system:ingest"));
         return true;
     }
@@ -173,6 +210,23 @@ public class TaskSkeletonService {
     }
 
     /** 是否真的解析出了时间：三列任一非空且精度不是 UNKNOWN */
+    /**
+     * 时间精度 → 分项置信度（#33 与 #31 的接缝）。
+     * RANGE 只能框出范围，给 0.6；UNKNOWN 不参与（返回 null，走缺失分项归一化）。
+     */
+    private static Double confidenceForPrecision(com.soothingtech.glean.task.extract.TimePrecision precision) {
+        if (precision == null) {
+            return null;
+        }
+        return switch (precision) {
+            case MINUTE -> 1.0;
+            case HOUR -> 0.9;
+            case DAY -> 0.8;
+            case RANGE -> 0.6;
+            case UNKNOWN -> null;
+        };
+    }
+
     private static boolean hasTime(Draft draft) {
         if (draft == null || draft.timePrecision() == null || draft.timePrecision().isUnknown()) {
             return false;
