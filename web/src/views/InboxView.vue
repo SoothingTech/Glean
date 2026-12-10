@@ -2,13 +2,57 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { cancelTask, confirmTask, doneTask, fetchInbox, patchTask, undoTask } from '@/api/views'
-import { exportTasksCsv } from '@/api/tasks'
+import { batchTasks, exportTasksCsv } from '@/api/tasks'
 import { notifyError } from '@/api/http'
 import type { InboxItem, TaskStatus } from '@/types/api'
 import { useClientConfigStore } from '@/stores/clientConfig'
 
 const items = ref<InboxItem[]>([])
 const clientConfig = useClientConfigStore()
+/** 批量操作：勾选的任务 id（与列表同源，刷新后自动剔除已消失的） */
+const selected = ref<string[]>([])
+const batchBusy = ref<'CONFIRM' | 'CANCEL' | null>(null)
+const allSelected = computed(
+  () => items.value.length > 0 && items.value.every((item) => selected.value.includes(item.taskId)),
+)
+
+function toggleOne(item: InboxItem) {
+  const index = selected.value.indexOf(item.taskId)
+  if (index >= 0) selected.value.splice(index, 1)
+  else selected.value.push(item.taskId)
+}
+
+function toggleAll() {
+  selected.value = allSelected.value ? [] : items.value.map((item) => item.taskId)
+}
+
+/** 批量确认/忽略：部分成功也要把失败条数告诉用户，而不是就说"失败" */
+async function runBatch(action: 'CONFIRM' | 'CANCEL') {
+  if (selected.value.length === 0) {
+    ElMessage.warning('先勾选任务')
+    return
+  }
+  batchBusy.value = action
+  try {
+    const res = await batchTasks(action, [...selected.value], crypto.randomUUID())
+    const label = action === 'CONFIRM' ? '确认' : '忽略'
+    if (res.failedCount === 0) {
+      ElMessage.success(`已${label} ${res.successCount} 条`)
+    } else {
+      const firstFail = res.results.find((item) => !item.ok)
+      ElMessage.warning(
+        `已${label} ${res.successCount} 条，${res.failedCount} 条失败` +
+          (firstFail?.code ? `（${firstFail.code}）` : ''),
+      )
+    }
+    selected.value = []
+    await load()
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    batchBusy.value = null
+  }
+}
 const loading = ref(false)
 const filter = ref<'all' | 'PENDING_CONFIRM' | 'CANDIDATE'>('all')
 const editingId = ref<string | null>(null)
@@ -59,6 +103,8 @@ async function load() {
   try {
     const shell = await fetchInbox(filter.value === 'all' ? undefined : filter.value)
     items.value = shell.items
+    // 勾选项跟着列表走：切换筛选/任务被别处处理掉后不留幽灵勾选
+    selected.value = selected.value.filter((id) => shell.items.some((item) => item.taskId === id))
   } catch (error) {
     notifyError(error)
   } finally {
@@ -162,6 +208,24 @@ onMounted(load)
         :loading="busyId === '__export__'"
         @click="downloadCsv"
       >导出 CSV</el-button>
+        <template v-if="clientConfig.enabled('batchTasks')">
+          <el-checkbox :model-value="allSelected" @change="toggleAll">全选</el-checkbox>
+          <el-button
+            size="small"
+            type="primary"
+            plain
+            :disabled="selected.length === 0"
+            :loading="batchBusy === 'CONFIRM'"
+            @click="runBatch('CONFIRM')"
+          >批量确认（{{ selected.length }}）</el-button>
+          <el-button
+            size="small"
+            plain
+            :disabled="selected.length === 0"
+            :loading="batchBusy === 'CANCEL'"
+            @click="runBatch('CANCEL')"
+          >批量忽略</el-button>
+        </template>
       </div>
 
       <el-empty v-if="!loading && items.length === 0" description="还没有待办：去「信息采集」粘贴一条消息试试" />
@@ -170,6 +234,11 @@ onMounted(load)
         <article v-for="item in items" :key="item.taskId" class="inbox__item">
           <div class="inbox__main">
             <div class="inbox__title-row">
+              <el-checkbox
+                v-if="clientConfig.enabled('batchTasks')"
+                :model-value="selected.includes(item.taskId)"
+                @change="toggleOne(item)"
+              />
               <template v-if="editingId === item.taskId">
                 <el-input v-model="draftTitle" size="small" maxlength="60" style="max-width: 360px" />
                 <el-button size="small" type="primary" :loading="busyId === item.taskId" @click="saveTitle(item)">
