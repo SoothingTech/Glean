@@ -51,6 +51,7 @@ export const useAuthStore = defineStore('auth', {
       this.tokens = null
       this.me = null
       this.level = null
+      useClientConfigStore().reset()
     },
 
     forget() {
@@ -58,6 +59,7 @@ export const useAuthStore = defineStore('auth', {
       this.tokens = null
       this.me = null
       this.level = null
+      useClientConfigStore().reset()
     },
   },
 })

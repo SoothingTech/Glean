@@ -174,7 +174,7 @@ public class ConsentChangedConsumer {
     private void setState(UUID userId, SourceType sourceId, boolean online, String note) {
         IngestSourceStateEntity state = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId)
                 .orElseGet(() -> new IngestSourceStateEntity(userId, sourceId, online, note));
-        state.setOnline(online, note);
+        state.setEnabled(online, note);
         sourceStateRepository.save(state);
     }
 
@@ -182,9 +182,10 @@ public class ConsentChangedConsumer {
         IngestSourceStateEntity existing = sourceStateRepository.findByUserIdAndSourceId(userId, sourceId).orElse(null);
         if (existing == null) {
             sourceStateRepository.save(new IngestSourceStateEntity(userId, sourceId, true, note));
-        } else if (!existing.isOnline() && existing.getStatusNote() != null
+        } else if (!existing.isEnabled() && existing.getStatusNote() != null
                 && existing.getStatusNote().contains("撤回")) {
-            existing.setOnline(true, note);
+            // 只恢复「因撤回而停用」的来源，绝不覆盖用户手动停用
+            existing.setEnabled(true, note);
             sourceStateRepository.save(existing);
         }
     }

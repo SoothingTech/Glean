@@ -17,7 +17,14 @@ import java.util.UUID;
 @Table(name = "task_revision")
 public class TaskRevision {
 
-    public static final String ACTION_CREATED = "CREATED";
+ /** 取值契约见 {@link TaskRevisionAction}（只增不改） */
+    public static final String ACTION_CREATED = TaskRevisionAction.CREATED.code();
+    public static final String ACTION_UPDATED = TaskRevisionAction.UPDATED.code();
+    public static final String ACTION_CONFIRMED = TaskRevisionAction.CONFIRMED.code();
+    public static final String ACTION_SCHEDULED = TaskRevisionAction.SCHEDULED.code();
+    public static final String ACTION_DONE = TaskRevisionAction.DONE.code();
+    public static final String ACTION_CANCELLED = TaskRevisionAction.CANCELLED.code();
+    public static final String ACTION_UNDONE = TaskRevisionAction.UNDONE.code();
 
     @Id
     @Column(name = "id", nullable = false)

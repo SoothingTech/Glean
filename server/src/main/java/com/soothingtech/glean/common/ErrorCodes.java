@@ -45,6 +45,9 @@ public final class ErrorCodes {
     /** 验证码错误或已失效（本模块段空位新增，待回填 5.8.1） */
     public static final String SMS_CODE_INVALID = "E5006";
 
+    /** 未预期的内部错误（公共段新增；5.8.1 与 web CODE_MESSAGES 待回填） */
+    public static final String INTERNAL_ERROR = "E9000";
+
     /** 参数校验失败（公共段补充，文档 5.8.1 未定义 400 类错误码） */
     public static final String BAD_REQUEST = "E9001";
 
@@ -70,4 +73,23 @@ public final class ErrorCodes {
 
     /** 非法状态迁移（5.7.3.4 第 344–353 行），#34 起使用 */
     public static final String TASK_ILLEGAL_TRANSITION = "E2006";
+
+    // ===== 排程引擎（glean-plan）：E3xxx 段，从 E3001 起，只追加不复用 =====
+
+    /** 排程无解：任务在当前视野内排不进任何可用时段 */
+    public static final String PLAN_NO_SOLUTION = "E3001";
+
+    /** 方案不存在或已被取代 */
+    public static final String PLAN_NOT_FOUND = "E3002";
+
+    /** 方案与新时段冲突：与其它当前方案重叠 */
+    public static final String PLAN_CONFLICT = "E3003";
+
+    // ===== 提醒服务（glean-remind）：E4xxx 段，从 E4001 起，只追加不复用 =====
+
+    /** 提醒不存在或无权访问 */
+    public static final String REMINDER_NOT_FOUND = "E4001";
+
+    /** 提醒已取消，不能再确认 */
+    public static final String REMINDER_ALREADY_CANCELLED = "E4002";
 }

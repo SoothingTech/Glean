@@ -35,12 +35,21 @@ const CODE_MESSAGES: Record<string, string> = {
   E2004: '撤销窗口已过期',
   E2005: '模型不可用，已降级为规则抽取',
   E2006: '任务状态已变化，请刷新',
+  // E3xxx 排程引擎（与 server common/ErrorCodes.java 的注释逐字对应）
+  E3001: '排程无解：当前没有可用时段',
+  E3002: '方案不存在或已被取代',
+  E3003: '该时段已被另一条安排占用',
+  // E4xxx 提醒服务
+  E4001: '提醒不存在或无权访问',
+  E4002: '提醒已取消，不能再确认',
   E5001: '登录已失效，请重新登录',
   E5002: '无权访问该资源',
   E5003: '数据已被其他设备修改，请刷新',
   E5004: '重复提交，请刷新后重试',
   E5005: '授权级别不足，请先调整授权',
   E5006: '验证码错误或已过期',
+  // 公共段：未预期内部错误（批量操作逐条兜底会用到）；与后端 ErrorCodes.E9000 对应
+  E9000: '服务内部错误，请稍后重试',
   E9001: '输入不合法，请检查后重试',
   E9003: '操作过于频繁，请稍后再试',
 }
@@ -160,8 +169,15 @@ http.interceptors.response.use(
 
     const code = body?.code ?? `HTTP_${status}`
     const fallback = status >= 500 ? '服务暂时不可用，请稍后重试' : `请求失败（${status}）`
-    // 附件/推理服务的具体原因（大小、地址、模型状态）优先用后端文案，避免被通用映射覆盖
-    const preferServerMessage = (code === 'E1002' || code === 'E1005') && Boolean(body?.message)
+    /*
+     * 文案优先级：后端文案 > 本地映射 > 兜底。
+     * 后端文案更具体（"接口不存在：/api/v1/nope"、"标题长度需在 1..60 之间"），
+     * 本地映射只作为缺失时的兜底。两个例外：
+     * - E9000 是未预期异常，后端文案可能含内部细节，统一用通用文案；
+     * - E5001 是鉴权提示，由前端在刷新失败时统一给出。
+     */
+    const preferServerMessage =
+      Boolean(body?.message) && code !== 'E9000' && code !== 'E5001'
     const message = preferServerMessage
       ? (body?.message as string)
       : (CODE_MESSAGES[code] ?? body?.message ?? fallback)

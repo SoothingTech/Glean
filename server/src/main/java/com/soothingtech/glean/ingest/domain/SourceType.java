@@ -52,6 +52,17 @@ public enum SourceType {
     }
 
     /**
+     * 是否存在可观测的连接通道（目前只有 QQ 的反向 WebSocket）。
+     *
+     * <p>其余来源（微信 iLink、手动投递、通知上报）只有「启用」概念，
+     * 收到消息也只代表「最近有活动」，不应把展示状态推成「已连接」。
+     */
+    public boolean hasConnectionChannel() {
+        return this == QQ;
+    }
+
+
+    /**
      * 解析原始来源标识；不支持的来源按 5.8.1 返回 HTTP 200 + E1001。
      */
     public static SourceType fromRaw(String raw) {

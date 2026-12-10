@@ -50,6 +50,27 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 - `IngestOcrIntegrationTest` also calls the real `external` service at `http://127.0.0.1:8001`; it fails when that service is down. Pure unit tests (`RulePrefilterTest`, `TextNormalizerTest`, `ChatScreenshotParserTest`, `ExternalClientTest`) need no infrastructure.
 - Integration tests are not isolated or rolled back; existing tests namespace data with random phone numbers. Do not assume a clean database.
 
+## 本地测试与迁移（2026-12 更新）
+
+以下三条都是实测踩出来的，能省下新人半天：
+
+- **一次跑全量现在是稳的**：`cd server && .\mvnw.cmd clean test`（约 3–4 分钟，170+ 条）。
+  曾经大面积 `Failed to load ApplicationContext` 的根因是 PostgreSQL `53300 too many clients`——
+  每个 `@SpringBootTest` 上下文自带连接池，缓存上下文叠加打满 `max_connections`。
+  已通过 `spring.test.context.cache.maxSize=4` + 测试期 Hikari 连接数收紧修掉（#75）。
+- **后台事件消费者在测试里默认关闭**（`glean.task.consumer-enabled=false`）。
+  需要消费链路的用例（`TaskSkeleton*`、`DuplicateTaskConcurrency`、`ConsumerRetryTest`）用
+  `@TestPropertySource` 显式打开；否则同一 JVM 内多个上下文会互相抢 Redis stream 里的消息（#77）。
+- **迁移号是全队共用序列，只增不改**：合并前先 `ls server/src/main/resources/db/migration` 看当前最大号。
+  撞号时只改文件名（SQL 内容不动）。2026-12 已发生三次顺延（V6→V9、V7/V8→V9/V10、V9→V11）。
+
+另外两条操作纪律：
+
+- 测试库：test profile 用 `glean_task_test`；默认 profile 的集成测试走 `SPRING_DATASOURCE_URL`（如 `glean_e2e`）。
+  重跑前 reset 库并执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，可显著减少偶发失败。
+- **不要用「只在未合入分支上存在」的锚点做字符串替换**：本仓库已两次出现替换静默失效
+  （路由挂载、Controller 端点各一次）。替换后必须校验锚点存在，并用构建产物/接口实调验证。
+
 ## Backend gotchas
 
 - This is **Spring Boot 4.2**, not 3.x (docs still say 3.2). Use Boot 4 starter names such as `spring-boot-starter-webmvc`. Jackson is Jackson 3: import `tools.jackson.databind.*`, not `com.fasterxml.jackson.*`.
@@ -89,4 +110,3 @@ Five canonical triage roles, each label string equal to its role name. See `docs
 ### Domain docs
 
 Single-context: `GLOSSARY.md` at the repo root plus `docs/adr/`. See `docs/agents/domain.md`.
-

@@ -2,6 +2,9 @@ package com.soothingtech.glean.ingest.api;
 
 import com.soothingtech.glean.account.token.AuthPrincipal;
 import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.common.BizException;
+import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.ingest.config.IngestProperties;
 import com.soothingtech.glean.ingest.api.dto.AsrTranscribeResult;
 import com.soothingtech.glean.ingest.api.dto.BatchIngestResult;
 import com.soothingtech.glean.ingest.api.dto.ExternalStatusView;
@@ -47,6 +50,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -60,10 +64,28 @@ import java.util.UUID;
 @RequestMapping("/api/v1/ingest")
 public class IngestController {
 
-    private final IngestApplicationService service;
+    /** 机器人回调共享密钥请求头；仅当配置 glean.ingest.bot.webhook-secret 非空时校验 */
+    private static final String BOT_SECRET_HEADER = "X-Glean-Bot-Secret";
 
-    public IngestController(IngestApplicationService service) {
+    private final IngestApplicationService service;
+    private final IngestProperties properties;
+
+    public IngestController(IngestApplicationService service, IngestProperties properties) {
         this.service = service;
+        this.properties = properties;
+    }
+
+    private void verifyBotSecret(String provided) {
+        String expected = properties.getBot().getWebhookSecret();
+        if (expected == null || expected.isBlank()) {
+            return;
+        }
+        byte[] want = expected.getBytes(StandardCharsets.UTF_8);
+        byte[] got = provided == null ? new byte[0] : provided.getBytes(StandardCharsets.UTF_8);
+        if (!MessageDigest.isEqual(want, got)) {
+            // 用「无权限」而非 E5001：后者在前端会触发刷新令牌→登出，语义不符
+            throw new BizException(ErrorCodes.FORBIDDEN, 403, "回调密钥不正确");
+        }
     }
 
     /** 上传图片后立即识别内容并归属合并（对话内容、发言者、群聊/私聊与名称），最多 5 张，每张 ≤ 10 MB */
@@ -161,7 +183,9 @@ public class IngestController {
     @PostMapping("/bot/qq")
     public ApiResponse<IngestResult> qqOneBot(
             @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = BOT_SECRET_HEADER, required = false) String botSecret,
             @RequestBody QqOneBotEventRequest request) {
+        verifyBotSecret(botSecret);
         return ApiResponse.ok(service.submitQqOneBot(principal.userId(), request));
     }
 
@@ -169,7 +193,9 @@ public class IngestController {
     @PostMapping("/bot/wechat")
     public ApiResponse<IngestResult> weChatILink(
             @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = BOT_SECRET_HEADER, required = false) String botSecret,
             @RequestBody WeChatILinkEventRequest request) {
+        verifyBotSecret(botSecret);
         return ApiResponse.ok(service.submitWeChatILink(principal.userId(), request));
     }
 
