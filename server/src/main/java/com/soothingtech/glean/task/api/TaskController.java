@@ -2,9 +2,12 @@ package com.soothingtech.glean.task.api;
 
 import com.soothingtech.glean.account.token.AuthPrincipal;
 import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.task.api.dto.BatchTaskRequest;
+import com.soothingtech.glean.task.api.dto.BatchTaskResponse;
 import com.soothingtech.glean.task.api.dto.TaskDetailView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
 import com.soothingtech.glean.task.api.dto.UpdateTaskRequest;
+import com.soothingtech.glean.task.app.TaskBatchService;
 import com.soothingtech.glean.task.app.TaskQueryService;
 import com.soothingtech.glean.task.app.TaskWriteService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -31,10 +34,14 @@ public class TaskController {
 
     private final TaskQueryService service;
     private final TaskWriteService writeService;
+    private final TaskBatchService batchService;
 
-    public TaskController(TaskQueryService service, TaskWriteService writeService) {
+    public TaskController(TaskQueryService service,
+                          TaskWriteService writeService,
+                          TaskBatchService batchService) {
         this.service = service;
         this.writeService = writeService;
+        this.batchService = batchService;
     }
 
     /** 任务列表（游标分页） */
@@ -54,6 +61,19 @@ public class TaskController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") UUID id) {
         return ApiResponse.ok(service.detail(principal.userId(), id));
+    }
+
+
+    /**
+     * 批量确认 / 忽略 / 改期（5.7.3.3，≤50 条）。
+     * 逐条独立事务、部分成功；带 \`Idempotency-Key\` 时首次响应缓存 24h。
+     */
+    @PostMapping("/batch")
+    public ApiResponse<BatchTaskResponse> batch(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody BatchTaskRequest request) {
+        return ApiResponse.ok(batchService.execute(principal.userId(), request, idempotencyKey));
     }
 
     // ===== 写路径（#34）：编辑 / 确认 / 完成 / 取消 / 撤销 =====
