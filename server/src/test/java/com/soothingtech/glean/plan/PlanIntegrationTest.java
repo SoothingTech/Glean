@@ -25,6 +25,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -335,6 +337,33 @@ class PlanIntegrationTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, task)).isZero();
         cleanup();
+    }
+
+    /**
+     * 同意级别 L0：排程、查询、导出都必须被拒（E5005）。
+     * 这层门禁由 PlanService/ExportController 各自校验，新加端点很容易漏。
+     */
+    @Test
+    void l0UserIsRejectedOnPlanEndpoints() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+
+        expectConsentDenied(post("/api/v1/plans/replan"), s);
+        expectConsentDenied(get("/api/v1/plans")
+                .param("from", OffsetDateTime.now(ZONE).toString())
+                .param("to", OffsetDateTime.now(ZONE).plusDays(1).toString()), s);
+        expectConsentDenied(get("/api/v1/export/plans.ics"), s);
+    }
+
+    private void expectConsentDenied(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
+                                     Session s) throws Exception {
+        mockMvc.perform(request.header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
     }
 
     private boolean overlaps(JsonNode left, JsonNode right) {
