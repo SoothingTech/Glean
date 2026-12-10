@@ -23,6 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -49,6 +51,11 @@ class TaskWriteIntegrationTest {
 
     private final List<UUID> tasks = new ArrayList<>();
     private final List<UUID> fragments = new ArrayList<>();
+
+    @org.junit.jupiter.api.AfterEach
+    void tearDown() {
+        cleanup();   // 断言失败时用例末尾的 cleanup 不会执行
+    }
 
     @BeforeEach
     void setUp() {
@@ -189,6 +196,35 @@ class TaskWriteIntegrationTest {
                 .andReturn();
         assertThat(res.getResponse().getStatus()).isEqualTo(409);
         assertThat(code(res)).isEqualTo("E2004");
+        cleanup();
+    }
+
+    /** L0 用户不能写：PATCH/confirm 都要 403/E5005，且任务状态不变（门禁在 TaskWriteService.requireWritable） */
+    @Test
+    void l0UserCannotWriteTask() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        UUID taskId = seedTask(s.userId(), "L0 写路径");
+
+        mockMvc.perform(patch("/api/v1/tasks/" + taskId)
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"不该生效\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
+        mockMvc.perform(post("/api/v1/tasks/" + taskId + "/confirm")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT title FROM task WHERE id = ?", String.class, taskId)).isEqualTo("L0 写路径");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM task WHERE id = ?", String.class, taskId)).isEqualTo("CANDIDATE");
         cleanup();
     }
 

@@ -53,6 +53,11 @@ class TaskBatchIntegrationTest {
     private final List<UUID> tasks = new ArrayList<>();
     private final List<UUID> fragments = new ArrayList<>();
 
+    @org.junit.jupiter.api.AfterEach
+    void tearDown() {
+        cleanup();   // 断言失败时用例末尾的 cleanup 不会执行
+    }
+
     @BeforeEach
     void setUp() {
         this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
