@@ -2,11 +2,20 @@ package com.soothingtech.glean.task.api;
 
 import com.soothingtech.glean.account.token.AuthPrincipal;
 import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.task.api.dto.BatchTaskRequest;
+import com.soothingtech.glean.task.api.dto.BatchTaskResponse;
 import com.soothingtech.glean.task.api.dto.TaskDetailView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
+import com.soothingtech.glean.task.api.dto.UpdateTaskRequest;
+import com.soothingtech.glean.task.app.TaskBatchService;
 import com.soothingtech.glean.task.app.TaskQueryService;
+import com.soothingtech.glean.task.app.TaskWriteService;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -24,9 +33,15 @@ import java.util.UUID;
 public class TaskController {
 
     private final TaskQueryService service;
+    private final TaskWriteService writeService;
+    private final TaskBatchService batchService;
 
-    public TaskController(TaskQueryService service) {
+    public TaskController(TaskQueryService service,
+                          TaskWriteService writeService,
+                          TaskBatchService batchService) {
         this.service = service;
+        this.writeService = writeService;
+        this.batchService = batchService;
     }
 
     /** 任务列表（游标分页） */
@@ -40,11 +55,86 @@ public class TaskController {
         return ApiResponse.ok(service.list(principal.userId(), status, type, cursor, limit));
     }
 
+    /** 修订历史（F09 溯源）：按版本倒序，limit 默认 20、上限 50 */
+    @GetMapping("/{id}/revisions")
+    public ApiResponse<java.util.List<com.soothingtech.glean.task.api.dto.TaskRevisionView>> revisions(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "before", required = false) Integer before) {
+        return ApiResponse.ok(service.revisions(principal.userId(), id, limit, before));
+    }
+
     /** 任务详情，含 source.text 原文 */
     @GetMapping("/{id}")
     public ApiResponse<TaskDetailView> detail(
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") UUID id) {
         return ApiResponse.ok(service.detail(principal.userId(), id));
+    }
+  
+    /**
+     * 批量确认 / 忽略 / 改期（5.7.3.3，≤50 条）。
+     * 逐条独立事务、部分成功；带 \`Idempotency-Key\` 时首次响应缓存 24h。
+     */
+    @PostMapping("/batch")
+    public ApiResponse<BatchTaskResponse> batch(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody BatchTaskRequest request) {
+        return ApiResponse.ok(batchService.execute(principal.userId(), request, idempotencyKey));
+    }
+
+    // ===== 写路径（#34）：编辑 / 确认 / 完成 / 取消 / 撤销 =====
+
+    /** 编辑字段；If-Match 携带版本号，冲突返回 E5003 */
+    @PatchMapping("/{id}")
+    public ApiResponse<TaskDetailView> update(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch,
+            @RequestBody UpdateTaskRequest request) {
+        return ApiResponse.ok(writeService.update(principal.userId(), id, parseVersion(ifMatch), request));
+    }
+
+    @PostMapping("/{id}/confirm")
+    public ApiResponse<TaskDetailView> confirm(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(writeService.confirm(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
+    @PostMapping("/{id}/done")
+    public ApiResponse<TaskDetailView> done(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(writeService.done(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
+    @PostMapping("/{id}/cancel")
+    public ApiResponse<TaskDetailView> cancel(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(writeService.cancel(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
+    /** 撤销最近一次写入（5 分钟内有效） */
+    @PostMapping("/{id}/undo")
+    public ApiResponse<TaskDetailView> undo(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id) {
+        return ApiResponse.ok(writeService.undo(principal.userId(), id));
+    }
+
+    /** 解析 If-Match：支持 3、"3"、W/"3"；无法解析返回 null（按无版本处理） */
+    private static Integer parseVersion(String ifMatch) {
+        if (ifMatch == null || ifMatch.isBlank()) {
+            return null;
+        }
+        String digits = ifMatch.replaceAll("[^0-9]", "");
+        return digits.isEmpty() ? null : Integer.valueOf(digits);
     }
 }

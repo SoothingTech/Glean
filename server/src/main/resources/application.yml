@@ -88,6 +88,10 @@ glean:
       model: ""
       timeout-ms: 8000
       max-input-chars: 500
+    triage:
+      # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
+      high: 0.85
+      low: 0.60
   external:
     enabled: true
     base-url: ${GLEAN_EXTERNAL_URL:http://127.0.0.1:8001}
