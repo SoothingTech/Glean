@@ -1,9 +1,10 @@
-# 集成测试专用配置：独立测试库 glean_task_test + 独立 Redis 库号，避免与 ingest 测试及开发环境互相污染
-# 首次运行前需创建：docker exec glean-postgres psql -U glean -d postgres -c 'CREATE DATABASE glean_task_test;'
-# Flyway 会在该库自动建表（V1→V7）
+# 集成测试专用配置：每次 JVM 启动由 TestDataSourceConfig 自动创建唯一测试库
+# （默认 glean_task_test_<随机>，退出时自动删除）+ 独立 Redis 库号，避免不同分支/测试互相污染（#74）。
+# 也可用 GLEAN_TEST_DB_NAME 固定库名，或用 GLEAN_TEST_DB_URL 指定已有库。
+# Flyway 会在新库上自动建表。
 #
 # 注意：spring.datasource.url 这里只是占位，实际地址由 TestDataSourceConfig 运行时解析
-# （显式配置优先，找不到库直接失败，不回落到 postgres 维护库）。
+# （显式配置优先，找不到库时自动创建，不回落到 postgres 维护库）。
 spring:
   datasource:
     url: jdbc:postgresql://localhost:5432/glean_task_test
