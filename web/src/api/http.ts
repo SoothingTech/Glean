@@ -48,6 +48,8 @@ const CODE_MESSAGES: Record<string, string> = {
   E5004: '重复提交，请刷新后重试',
   E5005: '授权级别不足，请先调整授权',
   E5006: '验证码错误或已过期',
+  // 公共段：未预期内部错误（批量操作逐条兜底会用到）；与后端 ErrorCodes.E9000 对应
+  E9000: '服务内部错误，请稍后重试',
   E9001: '输入不合法，请检查后重试',
   E9003: '操作过于频繁，请稍后再试',
 }
@@ -167,8 +169,15 @@ http.interceptors.response.use(
 
     const code = body?.code ?? `HTTP_${status}`
     const fallback = status >= 500 ? '服务暂时不可用，请稍后重试' : `请求失败（${status}）`
-    // 附件/推理服务的具体原因（大小、地址、模型状态）优先用后端文案，避免被通用映射覆盖
-    const preferServerMessage = (code === 'E1002' || code === 'E1005') && Boolean(body?.message)
+    /*
+     * 文案优先级：后端文案 > 本地映射 > 兜底。
+     * 后端文案更具体（"接口不存在：/api/v1/nope"、"标题长度需在 1..60 之间"），
+     * 本地映射只作为缺失时的兜底。两个例外：
+     * - E9000 是未预期异常，后端文案可能含内部细节，统一用通用文案；
+     * - E5001 是鉴权提示，由前端在刷新失败时统一给出。
+     */
+    const preferServerMessage =
+      Boolean(body?.message) && code !== 'E9000' && code !== 'E5001'
     const message = preferServerMessage
       ? (body?.message as string)
       : (CODE_MESSAGES[code] ?? body?.message ?? fallback)
