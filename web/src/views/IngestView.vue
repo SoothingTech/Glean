@@ -27,6 +27,7 @@ import { notifyError } from '@/api/http'
 import FragmentGallery from '@/components/FragmentGallery.vue'
 import { CONSENT_LEVEL_LABELS, SOURCE_TYPE_META } from '@/constants/enums'
 import { useAuthStore } from '@/stores/auth'
+import { useClientConfigStore } from '@/stores/clientConfig'
 import { copyToClipboard, formatDateTime } from '@/utils/format'
 import { isImageFragment } from '@/utils/attachments'
 import type {
@@ -47,8 +48,13 @@ import type {
 } from '@/types/api'
 
 const MAX_IMAGES = 5
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024
-const MAX_AUDIO_BYTES = 20 * 1024 * 1024
+// 上限来自 /config/client（后端 glean.ingest.max-*-mb），前端不再写死；
+// 拉取失败或未声明时回落到与后端默认值一致的 10 / 20 MB
+const clientConfig = useClientConfigStore()
+const maxImageMb = computed(() => clientConfig.limit('maxAttachmentMb', 10))
+const maxAudioMb = computed(() => clientConfig.limit('maxAudioMb', 20))
+const maxImageBytes = computed(() => maxImageMb.value * 1024 * 1024)
+const maxAudioBytes = computed(() => maxAudioMb.value * 1024 * 1024)
 
 type TabKey = 'manual' | 'qq' | 'wechat' | 'notify'
 
@@ -386,8 +392,8 @@ async function onAudioFileChange(event: Event) {
     ElMessage.error('录音文件为空')
     return
   }
-  if (file.size > MAX_AUDIO_BYTES) {
-    ElMessage.error(`录音「${file.name}」超过 20 MB 限制，请压缩或裁剪后重试`)
+  if (file.size > maxAudioBytes.value) {
+    ElMessage.error(`录音「${file.name}」超过 ${maxAudioMb.value} MB 限制，请压缩或裁剪后重试`)
     return
   }
   if (!file.type.startsWith('audio/') && !/\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name)) {
@@ -565,8 +571,8 @@ async function addImages(incoming: File[]) {
       ElMessage.error(`「${f.name}」文件为空`)
       continue
     }
-    if (f.size > MAX_IMAGE_BYTES) {
-      ElMessage.error(`图片「${f.name}」超过 10 MB 限制，请压缩后重试`)
+    if (f.size > maxImageBytes.value) {
+      ElMessage.error(`图片「${f.name}」超过 ${maxImageMb.value} MB 限制，请压缩后重试`)
       continue
     }
     validImages.push(f)
@@ -1240,12 +1246,16 @@ onBeforeUnmount(() => {
             @click="activeTab = cfg.tab"
           >
             <span>{{ cfg.label }}</span>
-            <template v-if="statusForConfig(cfg).status === 'ONLINE'">
+            <template v-if="statusForConfig(cfg).status === 'CONNECTED' || statusForConfig(cfg).status === 'ONLINE'">
               <span class="channel-tab__dot" aria-label="运行中" />
             </template>
-            <template v-else-if="statusForConfig(cfg).status === 'OFFLINE'">
+            <template v-else-if="statusForConfig(cfg).status === 'READY'">
+              <span class="channel-tab__dot" aria-label="已启用" />
+              <span class="channel-tab__badge">已启用</span>
+            </template>
+            <template v-else-if="statusForConfig(cfg).status === 'DISABLED' || statusForConfig(cfg).status === 'OFFLINE'">
               <span class="channel-tab__dot channel-tab__dot--warn" />
-              <span class="channel-tab__badge">离线</span>
+              <span class="channel-tab__badge">已停用</span>
             </template>
             <template v-else>
               <span class="channel-tab__badge">需 {{ statusForConfig(cfg).requiredLevel }}</span>
@@ -1260,24 +1270,32 @@ onBeforeUnmount(() => {
         class="channel-banner"
         :class="{
           'channel-banner--muted': activeSourceStatus?.status === 'UNAUTHORIZED',
-          'channel-banner--warn': activeSourceStatus?.status === 'OFFLINE',
+          'channel-banner--warn':
+            activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE',
         }"
       >
         <div class="channel-banner__left">
           <span
             class="pill"
             :class="{
-              'pill--brand': !activeSourceStatus || activeSourceStatus.status === 'ONLINE',
-              'pill--warn': activeSourceStatus?.status === 'OFFLINE',
+              'pill--brand':
+                !activeSourceStatus ||
+                activeSourceStatus.status === 'CONNECTED' ||
+                activeSourceStatus.status === 'ONLINE' ||
+                activeSourceStatus.status === 'READY',
+              'pill--warn':
+                activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE',
             }"
           >
             <span class="pill__dot" />
             {{
-              activeSourceStatus?.status === 'OFFLINE'
-                ? '已离线'
+              activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE'
+                ? '已停用'
                 : activeSourceStatus?.status === 'UNAUTHORIZED'
                   ? `未开启 · 需 ${activeSourceStatus.requiredLevel}`
-                  : '运行中'
+                  : activeSourceStatus?.status === 'READY'
+                    ? '已启用'
+                    : '运行中'
             }}
           </span>
 
@@ -1393,7 +1411,7 @@ onBeforeUnmount(() => {
           <span class="field-hint">
             <template v-if="manualForm.channel === 'TEXT'">输入或粘贴待办文本，系统自动脱敏并筛选待办线索</template>
             <template v-else-if="manualForm.channel === 'OCR'">上传或粘贴 1–5 张截图，自动识别合并文本并默认加密留存原图</template>
-            <template v-else>支持上传录音自动转写（≤ 20 MB）、浏览器听写或直接输入文本</template>
+            <template v-else>支持上传录音自动转写（≤ {{ maxAudioMb }} MB）、浏览器听写或直接输入文本</template>
           </span>
         </div>
 
@@ -1457,7 +1475,7 @@ onBeforeUnmount(() => {
                 >
                   选择聊天截图（{{ uploadedImages.length }} / {{ MAX_IMAGES }}）
                 </el-button>
-                <span>支持在此区域按 Ctrl+V 粘贴截图；单次最多 5 张、每张 ≤ 10 MB，默认加密留存原图</span>
+                <span>支持在此区域按 Ctrl+V 粘贴截图；单次最多 5 张、每张 ≤ {{ maxImageMb }} MB，默认加密留存原图</span>
                 <el-button v-if="uploadedImages.length > 0" link type="danger" size="small" @click="clearAllImages">
                   清空图片
                 </el-button>
@@ -1576,7 +1594,7 @@ onBeforeUnmount(() => {
               {{ listening ? '停止听写' : '麦克风实时听写' }}
             </el-button>
             <span class="field-hint">
-              点击“麦克风实时听写”后持续收音，再次点击停止；也可上传 MP3 / WAV / M4A（单文件 ≤ 20 MB）
+              点击“麦克风实时听写”后持续收音，再次点击停止；也可上传 MP3 / WAV / M4A（单文件 ≤ {{ maxAudioMb }} MB）
             </span>
           </div>
 

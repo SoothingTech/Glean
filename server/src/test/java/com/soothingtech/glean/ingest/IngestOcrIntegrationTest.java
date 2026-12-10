@@ -1,7 +1,9 @@
 package com.soothingtech.glean.ingest;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
@@ -38,6 +40,9 @@ class IngestOcrIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Value("${glean.external.base-url:http://127.0.0.1:8001}")
+    private String externalBaseUrl;
+
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -45,6 +50,24 @@ class IngestOcrIntegrationTest {
         this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
                 .build();
+        // external（OCR/ASR）需要本地 venv 与模型，未启动时整条链路返回 503。
+        // 这类用例应跳过而不是让 mvnw test 整体变红（#60）。
+        Assumptions.assumeTrue(externalReachable(),
+                "external 推理服务未启动（" + externalBaseUrl + "），跳过 OCR/ASR 集成测试");
+    }
+
+    private boolean externalReachable() {
+        try {
+            java.net.URI uri = java.net.URI.create(externalBaseUrl);
+            String host = uri.getHost() == null ? "127.0.0.1" : uri.getHost();
+            int port = uri.getPort() > 0 ? uri.getPort() : 80;
+            try (java.net.Socket socket = new java.net.Socket()) {
+                socket.connect(new java.net.InetSocketAddress(host, port), 500);
+                return true;
+            }
+        } catch (RuntimeException | java.io.IOException e) {
+            return false;
+        }
     }
 
     @Test

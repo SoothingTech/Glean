@@ -33,5 +33,34 @@
     { "code": "MINUTE", "db": "MINUTE", "label": "分钟" },
     { "code": "RANGE", "db": "RANGE", "label": "区间" },
     { "code": "UNKNOWN", "db": "UNKNOWN", "label": "待定" }
+  ],
+  "TaskRevisionAction": [
+    { "code": "CREATED", "db": "CREATED", "label": "创建" },
+    { "code": "UPDATED", "db": "UPDATED", "label": "编辑" },
+    { "code": "CONFIRMED", "db": "CONFIRMED", "label": "确认" },
+    { "code": "SCHEDULED", "db": "SCHEDULED", "label": "排程" },
+    { "code": "DONE", "db": "DONE", "label": "完成" },
+    { "code": "CANCELLED", "db": "CANCELLED", "label": "取消" },
+    { "code": "UNDONE", "db": "UNDONE", "label": "撤销" }
+  ],
+  "PlanSolver": [
+    { "code": "GREEDY", "db": "GREEDY", "label": "贪心" },
+    { "code": "CP_SAT", "db": "CP_SAT", "label": "约束求解" }
+  ],
+  "ReminderState": [
+    { "code": "ARMED", "db": "ARMED", "label": "待触发" },
+    { "code": "SENT", "db": "SENT", "label": "已投递" },
+    { "code": "CANCELLED", "db": "CANCELLED", "label": "已取消" }
+  ],
+  "ReminderChannel": [
+    { "code": "WS", "db": "WS", "label": "长连接推送" },
+    { "code": "POLL", "db": "POLL", "label": "拉取" },
+    { "code": "LOCAL", "db": "LOCAL", "label": "本地通知" }
+  ],
+  "ReminderResult": [
+    { "code": "DELIVERED", "db": "DELIVERED", "label": "已送达" },
+    { "code": "ACKED", "db": "ACKED", "label": "已确认" },
+    { "code": "IGNORED", "db": "IGNORED", "label": "已忽略" },
+    { "code": "SUPPRESSED", "db": "SUPPRESSED", "label": "已抑制" }
   ]
 }

@@ -4,13 +4,17 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/api/http'
 import { sendDeviceHeartbeat } from '@/api/account'
+import { useClientConfigStore } from '@/stores/clientConfig'
 import logoGlean from '@/assets/logo-glean.png'
 
 const auth = useAuthStore()
+const clientConfig = useClientConfigStore()
 const router = useRouter()
 const route = useRoute()
 
 const primaryNav = [
+  { name: 'calendar', label: '日程' },
+  { name: 'inbox', label: '待办收件箱' },
   { name: 'ingest', label: '信息采集' },
   { name: 'consent', label: '权限控制' },
 ] as const
@@ -37,6 +41,8 @@ onMounted(async () => {
   } catch (error) {
     notifyError(error)
   }
+  // 特性开关与上限：失败静默，页面按「未声明即可用」处理
+  void clientConfig.load()
 })
 
 onBeforeUnmount(() => {

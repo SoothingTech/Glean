@@ -42,6 +42,17 @@ public class MessageQueryFacadeImpl implements MessageQueryFacade {
                 .toList();
     }
 
+    @Override
+    public java.util.Map<UUID, MessageFragment> byIds(UUID userId, java.util.Collection<UUID> messageIds) {
+        if (userId == null || messageIds == null || messageIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        return repository.findByUserIdAndIdIn(userId, messageIds).stream()
+                .map(MessageQueryFacadeImpl::toDto)
+                .collect(java.util.stream.Collectors.toMap(MessageFragment::id, fragment -> fragment,
+                        (left, right) -> left, java.util.LinkedHashMap::new));
+    }
+
     public static MessageFragment toDto(MessageFragmentEntity entity) {
         return new MessageFragment(
                 entity.getId(),

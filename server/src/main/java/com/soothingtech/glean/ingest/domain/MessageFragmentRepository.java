@@ -30,4 +30,7 @@ public interface MessageFragmentRepository
     long countByUserIdAndSourceId(UUID userId, SourceType sourceId);
 
     Optional<MessageFragmentEntity> findByIdAndUserId(UUID id, UUID userId);
+
+    /** 批量取某用户的一批片段（视图批量溯源，避免 1+N） */
+    List<MessageFragmentEntity> findByUserIdAndIdIn(UUID userId, java.util.Collection<UUID> ids);
 }

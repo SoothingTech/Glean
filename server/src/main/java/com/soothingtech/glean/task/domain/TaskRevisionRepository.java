@@ -10,5 +10,9 @@ public interface TaskRevisionRepository extends JpaRepository<TaskRevision, UUID
 
     List<TaskRevision> findByTaskIdOrderByVersionDesc(UUID taskId, Pageable pageable);
 
+    /** 游标翻页：只看比 beforeVersion 更早的修订（版本号倒序） */
+    List<TaskRevision> findByTaskIdAndVersionLessThanOrderByVersionDesc(
+            UUID taskId, int beforeVersion, Pageable pageable);
+
     long countByTaskId(UUID taskId);
 }
