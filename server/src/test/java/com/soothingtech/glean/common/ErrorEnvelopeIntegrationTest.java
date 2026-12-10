@@ -49,9 +49,9 @@ class ErrorEnvelopeIntegrationTest {
      */
     @Test
     void errorDispatchRendersEnvelope() throws Exception {
-        String token = login();
+        // 故意**不带 token**：能过说明 /error 与 ERROR dispatch 确实放行了；
+        // 若只带 token，把 SecurityConfig 改动整段回滚也照样绿（审查指出过）
         MvcResult res = mockMvc.perform(get("/error")
-                        .header("Authorization", "Bearer " + token)
                         .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 404)
                         .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_REQUEST_URI, "/api/v1/nope"))
                 .andExpect(status().isNotFound())
@@ -60,6 +60,42 @@ class ErrorEnvelopeIntegrationTest {
         var body = objectMapper.readTree(raw);
         assertThat(body.path("code").asString()).as("body=%s", raw).isEqualTo("E9001");
         assertThat(body.path("message").asString()).as("body=%s", raw).contains("接口不存在");
+    }
+
+    /** 500 只回通用文案：不能把异常类名/消息带出去 */
+    @Test
+    void serverErrorDoesNotLeakExceptionDetails() throws Exception {
+        MvcResult res = mockMvc.perform(get("/error")
+                        .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 500)
+                        .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_EXCEPTION,
+                                new IllegalStateException("数据库密码是 hunter2")))
+                .andExpect(status().isInternalServerError())
+                .andReturn();
+        String raw = res.getResponse().getContentAsString();
+        assertThat(raw).doesNotContain("hunter2").doesNotContain("IllegalStateException");
+        assertThat(objectMapper.readTree(raw).path("code").asString()).isEqualTo("E9000");
+    }
+
+    /** 403 用 E5002 而不是 E9001 */
+    @Test
+    void forbiddenUsesForbiddenCode() throws Exception {
+        MvcResult res = mockMvc.perform(get("/error")
+                        .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 403))
+                .andExpect(status().isForbidden())
+                .andReturn();
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("code").asString()).isEqualTo("E5002");
+    }
+
+    /** URI 里的控制字符不能原样回显 */
+    @Test
+    void reflectedUriIsSanitized() throws Exception {
+        MvcResult res = mockMvc.perform(get("/error")
+                        .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_STATUS_CODE, 404)
+                        .requestAttr(jakarta.servlet.RequestDispatcher.ERROR_REQUEST_URI, "/bad\u0000\u0007path"))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        assertThat(res.getResponse().getContentAsString()).doesNotContain("\u0000").doesNotContain("\u0007");
     }
 
     @Test
@@ -95,8 +131,4 @@ class ErrorEnvelopeIntegrationTest {
     }
 
     private record Session(String token) { }
-
-    private UUID ignored() {
-        return UUID.randomUUID();
-    }
 }

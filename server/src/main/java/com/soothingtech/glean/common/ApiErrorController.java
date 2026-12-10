@@ -23,15 +23,38 @@ public class ApiErrorController implements ErrorController {
 
     @RequestMapping("/error")
     public ResponseEntity<ApiError> error(HttpServletRequest request) {
+        // 只用于容器错误重派，不接受业务数据
         Object statusAttr = request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE);
         int status = statusAttr instanceof Integer value ? value : HttpStatus.INTERNAL_SERVER_ERROR.value();
-        // 公共段没有更细的码，统一 E9001；状态码本身才是客户端该看的
-        String code = ErrorCodes.BAD_REQUEST;
+        if (status >= 500) {
+            // 未预期异常：不能把类名/栈回给客户端
+            return ResponseEntity.status(status)
+                    .body(new ApiError(ErrorCodes.INTERNAL_ERROR, "服务内部错误，请稍后重试"));
+        }
+        if (status == HttpStatus.FORBIDDEN.value()) {
+            return ResponseEntity.status(status)
+                    .body(new ApiError(ErrorCodes.FORBIDDEN, "没有权限访问该资源"));
+        }
         String message = switch (status) {
-            case 404 -> "接口不存在：" + request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI);
+            case 404 -> "接口不存在：" + safeUri(request);
             case 405 -> "请求方法不支持";
-            default -> "请求处理失败";
+            case 413 -> "请求体过大";
+            default -> "请求处理失败（" + status + "）";
         };
-        return ResponseEntity.status(status).body(new ApiError(code, message));
+        return ResponseEntity.status(status).body(new ApiError(ErrorCodes.BAD_REQUEST, message));
+    }
+
+    /**
+     * 回显 URI 但做清洗：去掉控制字符并截断。
+     * 它来自请求行、属于外部输入，最终会进 toast 展示。
+     */
+    private static String safeUri(HttpServletRequest request) {
+        Object attr = request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI);
+        String raw = attr == null ? "" : String.valueOf(attr);
+        String cleaned = raw.replaceAll("[\\p{Cntrl}]", "").trim();
+        if (cleaned.isEmpty()) {
+            return "/";
+        }
+        return cleaned.length() > 120 ? cleaned.substring(0, 120) + "…" : cleaned;
     }
 }
