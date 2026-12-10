@@ -33,6 +33,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 排程骨架（#41）：贪心求解产出无冲突方案；重排取代旧方案；区间查询只返回与区间相交的当前方案。
  */
 @SpringBootTest
+@org.springframework.test.context.TestPropertySource(properties = {
+        // 关掉后台投递/对账：共享 Redis 里不应该被测试的定时器真投递
+        "glean.remind.scheduler-enabled=false"
+})
 class PlanIntegrationTest {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
@@ -46,10 +50,19 @@ class PlanIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
+
     private MockMvc mockMvc;
 
     private final List<UUID> tasks = new ArrayList<>();
     private final List<UUID> fragments = new ArrayList<>();
+
+    @org.junit.jupiter.api.AfterEach
+    void tearDown() {
+        // 断言失败时用例末尾的 cleanup() 不会执行，这里兜底
+        cleanup();
+    }
 
     @BeforeEach
     void setUp() {
@@ -426,6 +439,14 @@ class PlanIntegrationTest {
     }
 
     private void cleanup() {
+        // 提醒队列是全局 ZSET：不清理的话，测试残留会一直躺在共享 Redis 里
+        for (UUID taskId : tasks) {
+            List<UUID> reminderIds = jdbcTemplate.queryForList(
+                    "SELECT id FROM reminder WHERE task_id = ?", UUID.class, taskId);
+            reminderIds.forEach(reminderId -> redis.opsForZSet()
+                    .remove(com.soothingtech.glean.remind.app.ReminderService.ZSET_KEY, reminderId.toString()));
+        }
+        tasks.forEach(id -> jdbcTemplate.update("DELETE FROM reminder WHERE task_id = ?", id));
         tasks.forEach(id -> jdbcTemplate.update("DELETE FROM plan WHERE task_id = ?", id));
         tasks.forEach(id -> jdbcTemplate.update("DELETE FROM task WHERE id = ?", id));
         fragments.forEach(id -> jdbcTemplate.update("DELETE FROM message_fragment WHERE id = ?", id));

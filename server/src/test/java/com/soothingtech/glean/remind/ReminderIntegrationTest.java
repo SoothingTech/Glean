@@ -44,7 +44,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "glean.remind.suppress.quiet-start=00:00",
         "glean.remind.suppress.quiet-end=00:00",
         // 独立流 key：断言 ReminderFired 时不与其它上下文/运行互相干扰
-        "glean.events.reminder-fired-key=test:glean:events:reminder_fired"
+        "glean.events.reminder-fired-key=test:glean:events:reminder_fired",
+        // 关掉后台投递/对账：用例自己显式调用，避免 5s/30s 定时器把断言搅乱
+        "glean.remind.scheduler-enabled=false"
 })
 class ReminderIntegrationTest {
 
@@ -70,6 +72,12 @@ class ReminderIntegrationTest {
     private final List<UUID> tasks = new ArrayList<>();
     private final List<UUID> fragments = new ArrayList<>();
     private final List<UUID> plans = new ArrayList<>();
+
+    @org.junit.jupiter.api.AfterEach
+    void tearDown() {
+        // 用例末尾的 cleanup() 在断言失败时不会执行，这里兜底，避免污染共享库
+        cleanup();
+    }
 
     @BeforeEach
     void setUp() {
@@ -360,6 +368,16 @@ class ReminderIntegrationTest {
                         .header("Authorization", "Bearer " + s.accessToken()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("E5005"));
+        // 写操作同样要门禁（审查发现 ack/snooze 之前完全没有 atLeast）
+        mockMvc.perform(post("/api/v1/reminders/" + UUID.randomUUID() + "/ack")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
+        mockMvc.perform(post("/api/v1/reminders/" + UUID.randomUUID() + "/snooze")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .param("snoozeUntil", OffsetDateTime.now().plusHours(1).toString()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
     }
 
     /**
@@ -371,11 +389,13 @@ class ReminderIntegrationTest {
         Session owner = newSession();
         UUID taskId = seedTask(owner.userId(), "别人的提醒", OffsetDateTime.now(ZONE).plusDays(2), null);
         UUID reminderId = UUID.randomUUID();
-        OffsetDateTime past = OffsetDateTime.now().minusMinutes(1);
+        // 用**未来**时刻：过去的 ARMED 会被对账补进队列、再被投递成 SENT，
+        // 断言 state=='ARMED' 就会偶发失败（审查指出）
+        OffsetDateTime future = OffsetDateTime.now().plusHours(2);
         jdbcTemplate.update(
                 "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, created_at) "
                         + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'ARMED', now())",
-                reminderId, owner.userId(), taskId, past);
+                reminderId, owner.userId(), taskId, future);
 
         Session stranger = newSession();
         mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/ack")

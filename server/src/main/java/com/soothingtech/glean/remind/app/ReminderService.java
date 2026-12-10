@@ -64,6 +64,8 @@ public class ReminderService {
     /** ReminderFired 事件（5.4.2）：投递/抑制后通知下游（推送、审计、视图） */
     private final String firedStreamKey;
     private final long firedMaxLen;
+    /** 后台投递/对账开关：测试与演练可关，避免向共享 Redis 真投递 */
+    private final boolean schedulerEnabled;
 
     public ReminderService(ReminderRepository repository,
                            StringRedisTemplate redis,
@@ -74,13 +76,17 @@ public class ReminderService {
                            String firedStreamKey,
                            @org.springframework.beans.factory.annotation.Value(
                                    "${glean.events.stream-maxlen:100000}")
-                           long firedMaxLen) {
+                           long firedMaxLen,
+                           @org.springframework.beans.factory.annotation.Value(
+                                   "${glean.remind.scheduler-enabled:true}")
+                           boolean schedulerEnabled) {
         this.repository = repository;
         this.redis = redis;
         this.consentFacade = consentFacade;
         this.suppressProperties = suppressProperties;
         this.firedStreamKey = firedStreamKey;
         this.firedMaxLen = firedMaxLen;
+        this.schedulerEnabled = schedulerEnabled;
     }
 
     /**
@@ -138,7 +144,18 @@ public class ReminderService {
      * <p>取到的成员**一定会出队**：行不存在（被级联删除）、已非 ARMED（被取消）、
      * 或已投递，都不能留在队列里挡住后面的成员。
      */
+    /**
+     * 定时入口：开关关闭时直接返回（测试/演练用）。
+     * 真正的逻辑在 {@link #pollDue()}，用例可以直接调用它，不受开关影响。
+     */
     @Scheduled(fixedDelay = 5000)
+    @Transactional
+    public void scheduledPollDue() {
+        if (schedulerEnabled) {
+            pollDue();
+        }
+    }
+
     @Transactional
     public void pollDue() {
         long nowMs = System.currentTimeMillis();
@@ -230,7 +247,15 @@ public class ReminderService {
      *
      * <p>覆盖两类丢失：注册时 Redis 写失败、以及队列被外部清空（运维/演练）。
      */
+    /** 定时入口（对账）：开关关闭时直接返回 */
     @Scheduled(fixedDelay = 30_000)
+    @Transactional(readOnly = true)
+    public void scheduledReconcile() {
+        if (schedulerEnabled) {
+            reconcile();
+        }
+    }
+
     @Transactional(readOnly = true)
     public void reconcile() {
         try {
@@ -295,6 +320,8 @@ public class ReminderService {
     /** 客户端确认已展示 / 忽略；幂等，且拒绝脏结果值与已取消的提醒 */
     @Transactional
     public ReminderView ack(UUID userId, UUID reminderId, String result) {
+        // 提醒含任务标题与时间：与 list/pending 一致，读/写都要过 L1 门禁
+        consentFacade.atLeast(userId, ConsentLevel.L1);
         if (result != null && !result.isBlank() && !ALLOWED_RESULTS.contains(result)) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400,
                     "不支持的确认结果：" + result + "（可选 " + ALLOWED_RESULTS + "）");
@@ -318,6 +345,7 @@ public class ReminderService {
      */
     @Transactional
     public ReminderView snooze(UUID userId, UUID reminderId, String snoozeUntilRaw) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
         OffsetDateTime snoozeUntil = parse(snoozeUntilRaw, "snoozeUntil");
         if (!snoozeUntil.isAfter(OffsetDateTime.now())) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "snoozeUntil 必须是将来时刻");
