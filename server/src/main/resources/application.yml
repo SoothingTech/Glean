@@ -82,6 +82,12 @@ glean:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6
       # 见 #30 返修（非阻塞 4）：原先是代码里硬编码的 0.85
       exact-score: 0.85
+      # #35 大模型抽取：默认关闭，只跑规则；接入模型后把 enabled 打开并填 model
+      enabled: false
+      prompt-version: extract/v1
+      model: ""
+      timeout-ms: 8000
+      max-input-chars: 500
     triage:
       # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
       high: 0.85
