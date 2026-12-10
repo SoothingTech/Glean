@@ -36,11 +36,16 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        // 错误重派必须放行：否则任何 404/500 都会被 /error 再走一遍安全链，
+                        // 最终以 401「未认证」返回，把真实状态码吞掉（实测：不存在的路径也 401）。
+                        .dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ERROR).permitAll()
                         .requestMatchers(
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/sms-code").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
+                        // /error 只吐错误信息、不含业务数据；容器重派与直连都走这条
+                        .requestMatchers("/error").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(handling -> handling.authenticationEntryPoint(unauthorized()))
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
