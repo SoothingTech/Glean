@@ -233,6 +233,22 @@ class TaskWriteIntegrationTest {
                 UUID.randomUUID(), taskId);
     }
 
+    /** 取消也要发 TaskClosed，且 status 是 CANCELLED */
+    @Test
+    void cancelPublishesTaskClosedWithCancelledStatus() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "取消事件");
+        postOk(s, "/api/v1/tasks/" + taskId + "/cancel", null);
+
+        var records = redis.opsForStream()
+                .range("test:glean:events:task_closed:write", org.springframework.data.domain.Range.unbounded());
+        assertThat(records).isNotNull();
+        assertThat(records.stream().anyMatch(r ->
+                taskId.toString().equals(String.valueOf(r.getValue().get("taskId")))
+                        && "CANCELLED".equals(String.valueOf(r.getValue().get("status"))))).isTrue();
+        cleanup();
+    }
+
     /** 完成/取消要发 TaskClosed（5.4.2）：plan/remind 订阅后立刻释放时段与提醒 */
     @Test
     void donePublishesTaskClosedEvent() throws Exception {
