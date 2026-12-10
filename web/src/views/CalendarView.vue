@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { exportPlansIcs, fetchPlans, movePlan, replan } from '@/api/plans'
 import { notifyError } from '@/api/http'
+import { ackReminder, fetchPendingReminders, snoozeReminder, type ReminderItem } from '@/api/reminders'
 import type { PlanItem } from '@/types/api'
 
 /** 展示的时间窗：09:00–21:00，每小时一格 */
@@ -10,6 +11,9 @@ const HOURS = Array.from({ length: 12 }, (_, i) => 9 + i)
 const SLOT_MINUTES = 60
 
 const plans = ref<PlanItem[]>([])
+/** 通知中心：已送达待确认的提醒（重连补发，最近 7 天） */
+const reminders = ref<ReminderItem[]>([])
+const reminderBusy = ref<string | null>(null)
 const loading = ref(false)
 const busy = ref(false)
 const anchor = ref(startOfDay(new Date()))
@@ -140,7 +144,46 @@ async function onDrop(slotStart: Date) {
   }
 }
 
-onMounted(load)
+async function loadReminders() {
+  try {
+    reminders.value = await fetchPendingReminders()
+  } catch {
+    // 通知中心拉取失败不该影响日程主视图，静默即可
+  }
+}
+
+/** 稍后 10 分钟：服务端会取消当前提醒并按新时刻重登记 */
+async function snooze(item: ReminderItem) {
+  reminderBusy.value = item.id
+  try {
+    const until = new Date(Date.now() + 10 * 60 * 1000).toISOString()
+    await snoozeReminder(item.id, until)
+    ElMessage.success('10 分钟后再提醒')
+    await loadReminders()
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    reminderBusy.value = null
+  }
+}
+
+async function ack(item: ReminderItem) {
+  reminderBusy.value = item.id
+  try {
+    await ackReminder(item.id)
+    ElMessage.success('已确认')
+    await loadReminders()
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    reminderBusy.value = null
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadReminders()
+})
 </script>
 
 <template>
@@ -187,10 +230,77 @@ onMounted(load)
         </div>
       </div>
     </div>
+
+    <div class="g-card" style="margin-top: 16px">
+      <div class="g-card__head" style="margin-bottom: 12px; display: flex; align-items: center; gap: 12px">
+        <h2 class="g-card__title">提醒</h2>
+        <el-button size="small" text :loading="loading" @click="loadReminders">刷新</el-button>
+        <span class="mono" style="font-size: 12px; color: #6b7280">
+          {{ reminders.length }} 条待确认
+        </span>
+      </div>
+      <el-empty v-if="reminders.length === 0" description="没有已送达待确认的提醒" />
+      <ul v-else class="reminders">
+        <li v-for="item in reminders" :key="item.id" class="reminders__item">
+          <div class="reminders__main">
+            <span class="mono reminders__time">{{ formatTime(item.triggerAt) }}</span>
+            <span class="reminders__channel">{{ item.channel === 'WS' ? '应用内提醒' : item.channel }}</span>
+          </div>
+          <div class="reminders__actions">
+            <el-button size="small" text :loading="reminderBusy === item.id" @click="snooze(item)">
+              10 分钟后
+            </el-button>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="reminderBusy === item.id"
+              @click="ack(item)"
+            >
+              知道了
+            </el-button>
+          </div>
+        </li>
+      </ul>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.reminders {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminders__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+
+.reminders__main {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.reminders__time {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.reminders__channel {
+  font-size: 13px;
+}
+
 .calendar {
   display: flex;
   flex-direction: column;
