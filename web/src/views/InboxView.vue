@@ -15,6 +15,9 @@ const batchBusy = ref<'CONFIRM' | 'CANCEL' | null>(null)
 const allSelected = computed(
   () => items.value.length > 0 && items.value.every((item) => selected.value.includes(item.taskId)),
 )
+/** 上限来自 /config/client（后端 ≤50），提前挡住，避免点下去才 400 */
+const batchLimit = computed(() => clientConfig.limit('batchMaxItems', 50))
+const batchOverLimit = computed(() => selected.value.length > batchLimit.value)
 
 function toggleOne(item: InboxItem) {
   const index = selected.value.indexOf(item.taskId)
@@ -41,6 +44,10 @@ async function runBatch(action: 'CONFIRM' | 'CANCEL') {
   if (batchBusy.value) return
   if (selected.value.length === 0) {
     ElMessage.warning('先勾选任务')
+    return
+  }
+  if (selected.value.length > batchLimit.value) {
+    ElMessage.warning(`一次最多 ${batchLimit.value} 条`)
     return
   }
   batchBusy.value = action
@@ -225,17 +232,20 @@ onMounted(load)
             size="small"
             type="primary"
             plain
-            :disabled="selected.length === 0"
+            :disabled="selected.length === 0 || batchOverLimit"
             :loading="batchBusy === 'CONFIRM'"
             @click="runBatch('CONFIRM')"
-          >批量确认（{{ selected.length }}）</el-button>
+          >批量确认（{{ selected.length }} / {{ batchLimit }}）</el-button>
           <el-button
             size="small"
             plain
-            :disabled="selected.length === 0"
+            :disabled="selected.length === 0 || batchOverLimit"
             :loading="batchBusy === 'CANCEL'"
             @click="runBatch('CANCEL')"
           >批量忽略</el-button>
+          <span v-if="batchOverLimit" class="field-hint" style="color: var(--el-color-warning)">
+            一次最多 {{ batchLimit }} 条，已选 {{ selected.length }}
+          </span>
         </template>
       </div>
 
