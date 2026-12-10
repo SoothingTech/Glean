@@ -45,6 +45,12 @@ public class TestDataSourceConfig {
         ds.setUsername(USER);
         ds.setPassword(PASSWORD);
         ds.setPoolName("glean-task-test-pool");
+        // 连接池必须在这里设置：本 Bean 是手工 new 的，Spring Boot 的
+        // spring.datasource.hikari.* 只作用于自动配置创建的 DataSource（评审 P75-1 实测）。
+        // 池越小，多个缓存上下文并存时越不容易打满 PostgreSQL 的 max_connections。
+        ds.setMaximumPoolSize(3);
+        ds.setMinimumIdle(1);
+        ds.setConnectionTimeout(5000);
         return ds;
     }
 

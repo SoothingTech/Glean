@@ -28,6 +28,10 @@ spring:
 
 glean:
   task:
+    # 后台消费者默认关闭：同一 JVM 内多个测试上下文共享 Redis stream，
+    # 各上下文的后台消费者会抢消费别的用例准备的消息（ConsumerRetryTest 曾因此偶发失败）。
+    # 需要消费链路的用例自行 @TestPropertySource 打开。
+    consumer-enabled: false
     # 测试消费组名加固定 test 后缀 + JVM 随机串，避免与其他测试/开发实例抢同一组消息（返修 R1）
     consumer-group-suffix: "test"
     # 测试里把 claim 空闲门槛调小，便于验证 pending 重试（返修 C1）

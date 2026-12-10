@@ -18,7 +18,7 @@ public interface TaskRepository extends JpaRepository<Task, UUID>, JpaSpecificat
 
     List<Task> findByUserIdAndStatusOrderByCreatedAtDesc(UUID userId, TaskStatus status, Pageable pageable);
 
-    /**
+     /**
      * 增量同步（5.7.3.7 `/sync/changes`）：游标指向上一页最后一条，
      * 下一页是**不新于**该时刻的记录（倒序翻页），id 作同一时刻的次级键，内存里再裁一次。
      */
@@ -27,4 +27,7 @@ public interface TaskRepository extends JpaRepository<Task, UUID>, JpaSpecificat
 
     /** 增量同步首屏（无游标） */
     List<Task> findByUserIdOrderByUpdatedAtDescIdDesc(UUID userId, Pageable pageable);
+
+    /** 导出用：按用户取最近任务 */
+    List<Task> findByUserIdOrderByCreatedAtDesc(UUID userId, Pageable pageable);
 }
