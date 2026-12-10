@@ -13,6 +13,7 @@ const router = useRouter()
 const route = useRoute()
 
 const primaryNav = [
+  { name: 'calendar', label: '日程' },
   { name: 'inbox', label: '待办收件箱' },
   { name: 'ingest', label: '信息采集' },
   { name: 'consent', label: '权限控制' },

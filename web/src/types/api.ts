@@ -210,6 +210,18 @@ export interface RetryItemView {
   createdAt: string
 }
 
+/** 排程方案（GET /api/v1/plans） */
+export interface PlanItem {
+  id: string
+  taskId: string
+  title: string | null
+  start: string
+  end: string
+  reason: string | null
+  solver: string
+  version: number
+}
+
 // ===== 视图聚合与任务写路径（#50 / #52 / #34）=====
 
 export interface ViewRange {
