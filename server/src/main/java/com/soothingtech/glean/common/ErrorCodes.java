@@ -45,6 +45,9 @@ public final class ErrorCodes {
     /** 验证码错误或已失效（本模块段空位新增，待回填 5.8.1） */
     public static final String SMS_CODE_INVALID = "E5006";
 
+    /** 未预期的内部错误（公共段新增；5.8.1 与 web CODE_MESSAGES 待回填） */
+    public static final String INTERNAL_ERROR = "E9000";
+
     /** 参数校验失败（公共段补充，文档 5.8.1 未定义 400 类错误码） */
     public static final String BAD_REQUEST = "E9001";
 

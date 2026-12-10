@@ -38,9 +38,10 @@ Content-Type: application/json
 GET {{host}}/ingest/sources
 Authorization: Bearer {{access_token}}
 
-### 5. QQ OneBot 11 回调（需先升级至 L2）
+### 5. QQ OneBot 11 回调（需先升级至 L2；配置了 webhook-secret 时需带 X-Glean-Bot-Secret）
 POST {{host}}/ingest/bot/qq
 Authorization: Bearer {{access_token}}
+X-Glean-Bot-Secret: {{bot_secret}}
 Content-Type: application/json
 
 {

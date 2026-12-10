@@ -46,6 +46,10 @@ import com.soothingtech.glean.ingest.spi.AdapterRegistry;
 import com.soothingtech.glean.ingest.spi.RawPayload;
 import com.soothingtech.glean.ingest.storage.AttachmentService;
 import jakarta.persistence.criteria.Predicate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
@@ -72,6 +76,8 @@ import java.util.UUID;
 @Service
 public class IngestApplicationService {
 
+    private static final Logger log = LoggerFactory.getLogger(IngestApplicationService.class);
+
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
 
@@ -92,6 +98,7 @@ public class IngestApplicationService {
     private final ScreenshotOcrService ocrService;
     private final ExternalClient externalClient;
     private final ObjectMapper objectMapper;
+    private final com.soothingtech.glean.ingest.config.IngestProperties properties;
 
     public IngestApplicationService(AdapterRegistry adapterRegistry,
                                     IngestPipelineService pipeline,
@@ -109,7 +116,8 @@ public class IngestApplicationService {
                                     RulePrefilter rulePrefilter,
                                     ScreenshotOcrService ocrService,
                                     ExternalClient externalClient,
-                                    ObjectMapper objectMapper) {
+                                    ObjectMapper objectMapper,
+                                    com.soothingtech.glean.ingest.config.IngestProperties properties) {
         this.adapterRegistry = adapterRegistry;
         this.pipeline = pipeline;
         this.idempotency = idempotency;
@@ -127,6 +135,7 @@ public class IngestApplicationService {
         this.ocrService = ocrService;
         this.externalClient = externalClient;
         this.objectMapper = objectMapper;
+        this.properties = properties;
     }
 
     public ExternalStatusView externalStatus() {
@@ -609,18 +618,29 @@ public class IngestApplicationService {
         for (SourceType type : SourceType.values()) {
             boolean authorized = level.covers(type.requiredConsent());
             IngestSourceStateEntity state = stateMap.get(type);
-            boolean online = authorized && (state == null || state.isOnline());
+            // 四个展示态：未授权 / 已停用 / 已连接 / 已启用（等待连接或消息）
+            boolean enabled = state == null || state.isEnabled();
+            boolean connected = state != null && state.isConnectedNow();
+            // online 为兼容字段，表示「授权已开且未被人为停用」，前端切换按钮据此判断
+            boolean online = authorized && enabled;
             String status;
             String message;
             if (!authorized) {
                 status = "UNAUTHORIZED";
                 message = "需开启 " + type.requiredConsent().name() + " 授权";
-            } else if (!online) {
-                status = "OFFLINE";
-                message = type.isBot() ? "机器人已离线，可手动投递" : "适配器未连接";
+            } else if (!enabled) {
+                status = "DISABLED";
+                message = type.isBot()
+                        ? "已停用，消息将被拒绝；可点「恢复上线」重新启用"
+                        : "已停用";
+            } else if (connected) {
+                status = "CONNECTED";
+                message = state != null && state.getStatusNote() != null && !state.getStatusNote().isBlank()
+                        ? state.getStatusNote()
+                        : "已连接";
             } else {
-                status = "ONLINE";
-                message = state != null && state.getStatusNote() != null
+                status = "READY";
+                message = state != null && state.getStatusNote() != null && !state.getStatusNote().isBlank()
                         ? state.getStatusNote()
                         : defaultReadyNote(type);
             }
@@ -655,13 +675,45 @@ public class IngestApplicationService {
                 .orElseGet(() -> new IngestSourceStateEntity(userId, sourceType, online, note));
         String effectiveNote = note != null && !note.isBlank()
                 ? note.trim()
-                : (online ? defaultReadyNote(sourceType) : (sourceType.isBot() ? "机器人已离线" : "已停用"));
-        entity.setOnline(online, effectiveNote);
+                : (online ? defaultReadyNote(sourceType) : "已停用");
+        entity.setEnabled(online, effectiveNote);
         sourceStateRepository.save(entity);
         return listSources(userId).stream()
                 .filter(s -> s.sourceId().equals(sourceType.code()))
                 .findFirst()
                 .orElseThrow();
+    }
+
+    /** 反向 WS 建立时置为已连接（不要求授权：未授权时展示仍是 UNAUTHORIZED） */
+    @Transactional
+    public void markSourceConnected(UUID userId, SourceType sourceType) {
+        IngestSourceStateEntity entity = sourceStateRepository.findByUserIdAndSourceId(userId, sourceType)
+                .orElseGet(() -> new IngestSourceStateEntity(userId, sourceType, true, "已连接"));
+        entity.markConnected();
+        sourceStateRepository.save(entity);
+    }
+
+    /** 最后一个会话断开时清掉连接标记 */
+    @Transactional
+    public void markSourceDisconnected(UUID userId, SourceType sourceType, String note) {
+        sourceStateRepository.findByUserIdAndSourceId(userId, sourceType).ifPresent(entity -> {
+            entity.markDisconnected(note);
+            sourceStateRepository.save(entity);
+        });
+    }
+
+    /** 进程重启必然断连：启动时清空所有连接标记，等客户端重连再置上 */
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public void clearConnectionsOnStartup() {
+        if (!properties.getBot().isResetConnectionsOnStartup()) {
+            log.info("已关闭启动清理（glean.ingest.bot.reset-connections-on-startup=false），适用于多实例部署");
+            return;
+        }
+        int cleared = sourceStateRepository.clearAllConnections(java.time.OffsetDateTime.now());
+        if (cleared > 0) {
+            log.info("启动清理来源连接标记 {} 条", cleared);
+        }
     }
 
     public FragmentPageView listFragments(UUID userId,
@@ -726,13 +778,20 @@ public class IngestApplicationService {
         return MessageQueryFacadeImpl.toDto(entity);
     }
 
+    /**
+     * 删除消息片段（级联删附件、释放指纹）。
+     *
+     * <p><b>幂等</b>：DELETE 按 REST 语义应当幂等，重复删除或删别人的片段都返回 204，
+     * 不区分"不存在"与"不是你的"——既符合幂等，也避免拿删除接口做存在性探测。
+     * 调用方不需要处理 404/403。
+     */
     @Transactional
     public void deleteFragment(UUID userId, UUID fragmentId) {
-        MessageFragmentEntity entity = fragmentRepository.findByIdAndUserId(fragmentId, userId)
-                .orElseThrow(() -> new BizException(ErrorCodes.FORBIDDEN, 403, "消息片段不存在或无权访问"));
-        attachmentService.deleteForFragment(userId, fragmentId);
-        deduplicationService.releaseFingerprint(userId, entity.getFingerprint());
-        fragmentRepository.delete(entity);
+        fragmentRepository.findByIdAndUserId(fragmentId, userId).ifPresent(entity -> {
+            attachmentService.deleteForFragment(userId, fragmentId);
+            deduplicationService.releaseFingerprint(userId, entity.getFingerprint());
+            fragmentRepository.delete(entity);
+        });
     }
 
     public AttachmentService.DecryptedAttachment downloadAttachment(UUID userId, UUID fragmentId) {

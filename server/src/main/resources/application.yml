@@ -76,12 +76,27 @@ glean:
       # 32 字节（256 位）AES-GCM 开发密钥，生产环境请通过环境变量注入
       aes-key: "glean-dev-aes-gcm-key-32-bytes!!"
     bot:
+      # 回调共享密钥；非空时 /bot/qq 与 /bot/wechat 要求请求头 X-Glean-Bot-Secret
       webhook-secret: ""
-  task:
+      # 反向 WebSocket 允许的来源，逗号分隔；默认 * 仅用于本地开发
+      allowed-origins: "*"
+      # 启动时清空来源连接标记（单实例语义）；多实例部署应设为 false
+      reset-connections-on-startup: true
+task:
     extract:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6
       # 见 #30 返修（非阻塞 4）：原先是代码里硬编码的 0.85
       exact-score: 0.85
+      # #35 大模型抽取：默认关闭，只跑规则；接入模型后把 enabled 打开并填 model
+      enabled: false
+      prompt-version: extract/v1
+      model: ""
+      timeout-ms: 8000
+      max-input-chars: 500
+    triage:
+      # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
+      high: 0.85
+      low: 0.60
   remind:
     suppress:
       # #48 抑制规则（概要设计 5.3.5）：阈值全部走配置，不写死

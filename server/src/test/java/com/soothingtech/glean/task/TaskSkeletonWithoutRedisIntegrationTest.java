@@ -13,6 +13,7 @@ import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfig
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -42,6 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>数据库与 Redis 均来自 {@code infra/docker-compose.yml}，库为集成测试专用库
  * {@code glean_task_test}（application-test.yml + TestDataSourceConfig），不碰开发库 {@code glean}。
  */
+@TestPropertySource(properties = "glean.task.consumer-enabled=true")
 @SpringBootTest
 @ActiveProfiles("test")
 class TaskSkeletonWithoutRedisIntegrationTest {

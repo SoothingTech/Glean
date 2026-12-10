@@ -18,7 +18,10 @@ public final class TestSuiteIsolation {
     }
 
     public static void register(DynamicPropertyRegistry registry) {
-        registry.add("glean.task.consumer-group-suffix", () -> GROUP_SUFFIX);
+        // 每个测试上下文一个独立消费组：只按 JVM 区分是不够的——
+        // 同一 JVM 内多个上下文若共享消费组，仍会互相抢 Redis stream 里的消息。
+        String contextSuffix = GROUP_SUFFIX + "-" + UUID.randomUUID().toString().substring(0, 6);
+        registry.add("glean.task.consumer-group-suffix", () -> contextSuffix);
         registry.add("glean.external.auto-start", () -> "false");
         registry.add("glean.external.enabled", () -> "false");
     }
