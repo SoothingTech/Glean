@@ -1,0 +1,113 @@
+package com.soothingtech.glean.view;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 客户端配置下发（5.9 / 5.7.3.7）：特性开关 + 上限 + 阈值 + 稳定版本号。
+ */
+@SpringBootTest
+@TestPropertySource(properties = {
+        "glean.events.message-ingested-key=test:glean:events:message_ingested:clientcfg",
+        "glean.task.consumer-enabled=false"
+})
+class ClientConfigIntegrationTest {
+
+    @Autowired
+    private WebApplicationContext wac;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    private MockMvc mockMvc;
+
+    @BeforeEach
+    void setUp() {
+        this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
+                .apply(SecurityMockMvcConfigurers.springSecurity())
+                .build();
+    }
+
+    @Test
+    void requiresAuthentication() throws Exception {
+        mockMvc.perform(get("/api/v1/config/client"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void returnsFeaturesAndLimits() throws Exception {
+        Session s = newSession();
+        MvcResult res = mockMvc.perform(get("/api/v1/config/client")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+
+        // 开关按容器里的 bean 判断：本分支只有视图聚合，其余模块尚未合入
+        assertThat(data.path("features").path("calendarView").asBoolean()).isTrue();
+        assertThat(data.path("features").path("icsExport").asBoolean()).isFalse();
+        assertThat(data.path("features").path("batchTasks").asBoolean()).isFalse();
+        assertThat(data.path("limits").path("maxAttachmentMb").asInt()).isEqualTo(10);
+        assertThat(data.path("limits").path("maxAudioMb").asInt()).isEqualTo(20);
+        assertThat(data.path("limits").path("batchMaxItems").asInt()).isEqualTo(50);
+        assertThat(data.path("thresholds").path("autoConfirm").asDouble()).isEqualTo(0.85);
+        assertThat(data.path("thresholds").path("cardConfirm").asDouble()).isEqualTo(0.60);
+        assertThat(data.path("remind").path("quietHours").asString()).isEqualTo("23:00-07:00");
+        assertThat(data.path("version").asString()).hasSize(16);
+    }
+
+    @Test
+    void versionIsStableAcrossCalls() throws Exception {
+        Session s = newSession();
+        String first = versionOf(s);
+        String second = versionOf(s);
+        assertThat(first).isEqualTo(second);
+    }
+
+    private String versionOf(Session s) throws Exception {
+        MvcResult res = mockMvc.perform(get("/api/v1/config/client")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("version").asString();
+    }
+
+    private Session newSession() throws Exception {
+        String phone = "136" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000));
+        mockMvc.perform(post("/api/v1/auth/sms-code").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"phone\":\"" + phone + "\"}")).andExpect(status().isOk());
+        MvcResult res = mockMvc.perform(post("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"phone\":\"" + phone + "\",\"code\":\"123456\",\"deviceId\":\"dev-config\",\"platform\":\"Web\"}"))
+                .andExpect(status().isOk()).andReturn();
+        String token = objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("data").path("accessToken").asString();
+        MvcResult me = mockMvc.perform(get("/api/v1/auth/me").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk()).andReturn();
+        UUID userId = UUID.fromString(objectMapper.readTree(me.getResponse().getContentAsString())
+                .path("data").path("userId").asString());
+        return new Session(token, userId);
+    }
+
+    private record Session(String accessToken, UUID userId) {
+    }
+}
