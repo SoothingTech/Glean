@@ -23,3 +23,6 @@ full.txt
 *-output.txt
 build-output.txt
 
+
+# 独立审查/临时分析产物（不要提交）
+.review-tmp/

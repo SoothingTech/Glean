@@ -82,7 +82,7 @@ glean:
       allowed-origins: "*"
       # 启动时清空来源连接标记（单实例语义）；多实例部署应设为 false
       reset-connections-on-startup: true
-  task:
+task:
     extract:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6
       # 见 #30 返修（非阻塞 4）：原先是代码里硬编码的 0.85
@@ -97,6 +97,13 @@ glean:
       # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
       high: 0.85
       low: 0.60
+  remind:
+    suppress:
+      # #48 抑制规则（概要设计 5.3.5）：阈值全部走配置，不写死
+      quiet-start: "23:00"
+      quiet-end: "07:00"
+      max-per-task-per-day: 3
+      dedupe-minutes: 60
   external:
     enabled: true
     base-url: ${GLEAN_EXTERNAL_URL:http://127.0.0.1:8001}

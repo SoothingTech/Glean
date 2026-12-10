@@ -17,6 +17,16 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(e.getStatus()).body(new ApiError(e.getCode(), e.getMessage()));
     }
 
+    /**
+     * 唯一约束/外键冲突统一转 409，避免漏出未映射的 500（评审 B2 实测）。
+     * 典型场景：并发重排同一任务撞 uq_plan_task_current。
+     */
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<ApiError> onIntegrity(org.springframework.dao.DataIntegrityViolationException e) {
+        return ResponseEntity.status(409)
+                .body(new ApiError(ErrorCodes.VERSION_CONFLICT, "数据冲突，请刷新后重试"));
+    }
+
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<ApiError> onTooLarge(MaxUploadSizeExceededException e) {
         return ResponseEntity.status(413)
