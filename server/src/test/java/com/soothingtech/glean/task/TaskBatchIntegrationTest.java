@@ -251,6 +251,31 @@ class TaskBatchIntegrationTest {
         cleanup();
     }
 
+    /** 越权：批量 CANCEL / RESCHEDULE 别人的任务也必须逐条 E2001 */
+    @Test
+    void otherUsersTaskCannotBeCancelledOrRescheduledInBatch() throws Exception {
+        Session owner = newSession();
+        UUID task = seedTask(owner.userId(), "别人的批量状态机");
+
+        Session stranger = newSession();
+        for (String action : new String[] {"CANCEL", "RESCHEDULE"}) {
+            JsonNode data = objectMapper.readTree(
+                    mockMvc.perform(post("/api/v1/tasks/batch")
+                                    .header("Authorization", "Bearer " + stranger.accessToken())
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(body(action, List.of(task),
+                                            action.equals("RESCHEDULE") ? java.time.OffsetDateTime.now().plusDays(1) : null,
+                                            action.equals("RESCHEDULE") ? java.time.OffsetDateTime.now().plusDays(1).plusHours(1) : null)))
+                            .andExpect(status().isOk())
+                            .andReturn().getResponse().getContentAsString()).path("data");
+            assertThat(data.path("successCount").asInt()).as("action=%s", action).isZero();
+            assertThat(data.path("results").get(0).path("code").asString())
+                    .as("action=%s", action).isEqualTo("E2001");
+        }
+        assertThat(statusOf(task)).isEqualTo("CANDIDATE");
+        cleanup();
+    }
+
     /** L0 用户不能批量写（E5005）：批量是写操作，门禁与单条接口一致 */
     @Test
     void l0UserCannotBatch() throws Exception {

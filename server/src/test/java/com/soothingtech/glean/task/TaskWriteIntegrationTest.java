@@ -199,6 +199,29 @@ class TaskWriteIntegrationTest {
         cleanup();
     }
 
+    /**
+     * 越权：done / cancel / undo 也必须按 userId 过滤（审查指出只测了 PATCH/confirm）。
+     * 三个端点都走 transition/undo 的 load()，应统一 E2001，且状态不变。
+     */
+    @Test
+    void otherUsersTaskCannotBeTransitionedOrUndone() throws Exception {
+        Session owner = newSession();
+        UUID taskId = seedTask(owner.userId(), "别人的状态机");
+        Session stranger = newSession();
+
+        for (String action : new String[] {"confirm", "done", "cancel", "undo"}) {
+            MvcResult res = mockMvc.perform(post("/api/v1/tasks/" + taskId + "/" + action)
+                            .header("Authorization", "Bearer " + stranger.accessToken()))
+                    .andReturn();
+            assertThat(res.getResponse().getStatus())
+                    .as("action=%s 应 404", action).isEqualTo(404);
+            assertThat(code(res)).as("action=%s 应 E2001", action).isEqualTo("E2001");
+        }
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM task WHERE id = ?", String.class, taskId)).isEqualTo("CANDIDATE");
+        cleanup();
+    }
+
     /** L0 用户不能写：PATCH/confirm 都要 403/E5005，且任务状态不变（门禁在 TaskWriteService.requireWritable） */
     @Test
     void l0UserCannotWriteTask() throws Exception {
