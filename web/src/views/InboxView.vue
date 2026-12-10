@@ -27,14 +27,25 @@ function toggleAll() {
 }
 
 /** 批量确认/忽略：部分成功也要把失败条数告诉用户，而不是就说"失败" */
+/** 非安全上下文（局域网 http）没有 crypto.randomUUID，退回时间戳+随机串 */
+function newRequestId(): string {
+  const cryptoApi = globalThis.crypto as Crypto | undefined
+  if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+    return cryptoApi.randomUUID()
+  }
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 async function runBatch(action: 'CONFIRM' | 'CANCEL') {
+  // 一个批量在飞时不允许再发：两个请求会共享 selected，且服务端是逐条执行
+  if (batchBusy.value) return
   if (selected.value.length === 0) {
     ElMessage.warning('先勾选任务')
     return
   }
   batchBusy.value = action
   try {
-    const res = await batchTasks(action, [...selected.value], crypto.randomUUID())
+    const res = await batchTasks(action, [...selected.value], newRequestId())
     const label = action === 'CONFIRM' ? '确认' : '忽略'
     if (res.failedCount === 0) {
       ElMessage.success(`已${label} ${res.successCount} 条`)
@@ -287,7 +298,7 @@ onMounted(load)
               完成
             </el-button>
             <el-button
-              v-if="item.status !== 'DONE' && item.status !== 'CANCELLED'"
+              v-if="!['DONE', 'CANCELLED', 'EXPIRED'].includes(item.status)"
               size="small"
               :loading="busyId === item.taskId"
               @click="act(item, 'cancel')"
