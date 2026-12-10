@@ -430,6 +430,18 @@ class IngestIntegrationTest {
         mockMvc.perform(get("/api/v1/ingest/fragments/" + fragmentId)
                         .header("Authorization", "Bearer " + owner.accessToken()))
                 .andExpect(status().isForbidden());
+
+        // 删除必须释放去重指纹：同一文本应能再次入库。
+        // 否则把 ifPresent 改成空壳、或漏掉 releaseFingerprint，这条就会红（审查指出原用例测不出副作用）
+        mockMvc.perform(post("/api/v1/ingest/manual")
+                        .header("Authorization", "Bearer " + owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"text": "删除幂等用例：周四上午十点前把合同寄出去", "channel": "TEXT"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accepted").value(true))
+                .andExpect(jsonPath("$.data.deduped").value(false));
     }
 
     private AuthSession loginAs(String phone) throws Exception {
