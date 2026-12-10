@@ -390,6 +390,60 @@ class IngestIntegrationTest {
         assertThat(facadeResult.accepted()).isTrue();
     }
 
+    /**
+     * 删除片段：幂等 + 不越权。
+     * - 别人删我的片段：204，但我的片段还在（不是"删成功"，只是不暴露存在性）
+     * - 我自己删两次：两次都 204（DELETE 幂等），第二次不再报错
+     */
+    @Test
+    void deleteFragmentIsIdempotentAndScopedToOwner() throws Exception {
+        AuthSession owner = loginAs("137" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000)));
+        updateConsent(owner.accessToken(), "L1", "{}");
+        MvcResult created = mockMvc.perform(post("/api/v1/ingest/manual")
+                        .header("Authorization", "Bearer " + owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"text": "删除幂等用例：周四上午十点前把合同寄出去", "channel": "TEXT"}
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        UUID fragmentId = UUID.fromString(objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("data").path("messageId").asString());
+
+        AuthSession stranger = loginAs("136" + String.format("%08d", ThreadLocalRandom.current().nextInt(100_000_000)));
+        updateConsent(stranger.accessToken(), "L1", "{}");
+        mockMvc.perform(delete("/api/v1/ingest/fragments/" + fragmentId)
+                        .header("Authorization", "Bearer " + stranger.accessToken()))
+                .andExpect(status().isNoContent());
+        // 别人的删除不应真的删掉
+        mockMvc.perform(get("/api/v1/ingest/fragments/" + fragmentId)
+                        .header("Authorization", "Bearer " + owner.accessToken()))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(delete("/api/v1/ingest/fragments/" + fragmentId)
+                        .header("Authorization", "Bearer " + owner.accessToken()))
+                .andExpect(status().isNoContent());
+        // 再删一次仍然是 204（幂等），而不是 403/404
+        mockMvc.perform(delete("/api/v1/ingest/fragments/" + fragmentId)
+                        .header("Authorization", "Bearer " + owner.accessToken()))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/ingest/fragments/" + fragmentId)
+                        .header("Authorization", "Bearer " + owner.accessToken()))
+                .andExpect(status().isForbidden());
+
+        // 删除必须释放去重指纹：同一文本应能再次入库。
+        // 否则把 ifPresent 改成空壳、或漏掉 releaseFingerprint，这条就会红（审查指出原用例测不出副作用）
+        mockMvc.perform(post("/api/v1/ingest/manual")
+                        .header("Authorization", "Bearer " + owner.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"text": "删除幂等用例：周四上午十点前把合同寄出去", "channel": "TEXT"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.accepted").value(true))
+                .andExpect(jsonPath("$.data.deduped").value(false));
+    }
+
     private AuthSession loginAs(String phone) throws Exception {
         mockMvc.perform(post("/api/v1/auth/sms-code")
                         .contentType(MediaType.APPLICATION_JSON)

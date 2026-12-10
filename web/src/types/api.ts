@@ -139,7 +139,7 @@ export interface SourceStatusView {
   requiredLevel: ConsentLevel
   authorized: boolean
   online: boolean
-  status: 'ONLINE' | 'OFFLINE' | 'UNAUTHORIZED'
+  status: 'CONNECTED' | 'READY' | 'DISABLED' | 'UNAUTHORIZED' | 'ONLINE' | 'OFFLINE'
   statusMessage: string
   whitelistCount: number | null
   fragmentCount: number
