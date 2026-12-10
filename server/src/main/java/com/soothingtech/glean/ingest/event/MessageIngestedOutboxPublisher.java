@@ -38,13 +38,30 @@ public class MessageIngestedOutboxPublisher {
     private final IngestOutboxRepository outboxRepository;
     private final StringRedisTemplate redis;
     private final TransactionTemplate txTemplate;
+    /** 事件流 key 可配置：测试可为每个 JVM 注入独立 key，避免上下文共用同一条流（评审 P77-2） */
+    private final String streamKey;
+    /** 流裁剪上限（近似），0 表示不裁剪；防止 XADD 无限增长 */
+    private final long streamMaxLen;
 
     public MessageIngestedOutboxPublisher(IngestOutboxRepository outboxRepository,
                                           StringRedisTemplate redis,
-                                          PlatformTransactionManager txManager) {
+                                          PlatformTransactionManager txManager,
+                                          @org.springframework.beans.factory.annotation.Value(
+                                                  "${glean.events.message-ingested-key:glean:events:message_ingested}")
+                                          String streamKey,
+                                          @org.springframework.beans.factory.annotation.Value(
+                                                  "${glean.events.stream-maxlen:100000}")
+                                          long streamMaxLen) {
         this.outboxRepository = outboxRepository;
         this.redis = redis;
         this.txTemplate = new TransactionTemplate(txManager);
+        this.streamKey = streamKey;
+        this.streamMaxLen = streamMaxLen;
+    }
+
+    /** 当前使用的事件流 key（消费端与测试据此对齐） */
+    public String streamKey() {
+        return streamKey;
     }
 
     /** 必须在调用方事务内执行：写本地消息表并注册提交后异步投递 */
@@ -61,7 +78,7 @@ public class MessageIngestedOutboxPublisher {
         payload.put("capturedAt", fragment.getCapturedAt().toString());
 
         IngestOutboxEntity entry = outboxRepository.save(
-                new IngestOutboxEntity(eventId, EVENT_TYPE, STREAM_KEY, payload));
+                new IngestOutboxEntity(eventId, EVENT_TYPE, streamKey, payload));
 
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -94,6 +111,16 @@ public class MessageIngestedOutboxPublisher {
                 Map<String, String> streamBody = new LinkedHashMap<>();
                 entry.getPayload().forEach((k, v) -> streamBody.put(k, v == null ? "" : String.valueOf(v)));
                 redis.opsForStream().add(StreamRecords.mapBacked(streamBody).withStreamKey(entry.getStreamKey()));
+                if (streamMaxLen > 0) {
+                    // 近似裁剪：流不再无限增长（评审 P77-2）。
+                    // 单独 try：裁剪失败不能把「已发出」误判成「发送失败」而重复 XADD；
+                    // 注意裁剪按全局最旧淘汰、与消费进度无关，maxlen 需大于峰值积压（默认 100000）
+                    try {
+                        redis.opsForStream().trim(entry.getStreamKey(), streamMaxLen, true);
+                    } catch (RuntimeException trimError) {
+                        log.debug("事件流裁剪失败（不影响发送）: {}", trimError.getMessage());
+                    }
+                }
                 entry.markSent();
                 outboxRepository.save(entry);
             } catch (RuntimeException e) {

@@ -55,10 +55,13 @@ public class MessageIngestedConsumer {
     public static final String GROUP_NAME = "glean-task-group";
 
     /** 毒消息死信流 */
-    public static final String DEAD_LETTER_STREAM = "glean:events:message_ingested:dead";
+    /** 默认流 key；实际使用 {@link #streamKey}（可配置，测试可注入独立 key） */
 
     private static final String CONSUMER_NAME = MessageIngestedConsumer.class.getSimpleName();
-    private static final String STREAM_KEY = MessageIngestedOutboxPublisher.STREAM_KEY;
+    private static final String DEFAULT_STREAM_KEY = MessageIngestedOutboxPublisher.STREAM_KEY;
+
+    /** 默认死信流；实际使用 {@link #deadLetterStream()} */
+    public static final String DEAD_LETTER_STREAM = DEFAULT_STREAM_KEY + ":dead";
     private static final String EVT_IDEM_PREFIX = "task:evt:message_ingested:";
     private static final String EVENT_TYPE = MessageIngestedOutboxPublisher.EVENT_TYPE;
     private static final int PENDING_SCAN_LIMIT = 100;
@@ -78,17 +81,21 @@ public class MessageIngestedConsumer {
 
     /** 最多投递几次，超过进死信 */
     private final int maxDeliveryAttempts;
+    /** 事件流 key（可配置，测试按 JVM 注入独立 key） */
+    private final String streamKey;
 
-    public MessageIngestedConsumer(StringRedisTemplate redis,
+     public MessageIngestedConsumer(StringRedisTemplate redis,
                                    TaskSkeletonService skeletonService,
                                    @Value("${glean.task.consumer-group-suffix:${GLEAN_TASK_GROUP_SUFFIX:}}") String groupSuffix,
                                    @Value("${glean.task.claim-idle-seconds:60000}") long claimIdleMillis,
                                    @Value("${glean.task.max-delivery-attempts:3}") int maxDeliveryAttempts,
-            @Value("${glean.task.consumer-enabled:true}") boolean consumerEnabled) {
+                                   @Value("${glean.events.message-ingested-key:glean:events:message_ingested}") String streamKey,
+                                   @Value("${glean.task.consumer-enabled:true}") boolean consumerEnabled) {
         this.redis = redis;
         this.skeletonService = skeletonService;
         this.claimIdleMillis = claimIdleMillis;
         this.maxDeliveryAttempts = maxDeliveryAttempts;
+        this.streamKey = streamKey;
         this.consumerEnabled = consumerEnabled;
         this.groupName = groupSuffix == null || groupSuffix.isBlank()
                 ? GROUP_NAME
@@ -97,6 +104,16 @@ public class MessageIngestedConsumer {
 
     public String groupName() {
         return groupName;
+    }
+
+    /** 当前消费的事件流 key */
+    public String streamKey() {
+        return streamKey;
+    }
+
+    /** 死信流从事件流 key 派生，保证两者始终成对 */
+    public String deadLetterStream() {
+        return streamKey + ":dead";
     }
 
     @PostConstruct
@@ -108,7 +125,7 @@ public class MessageIngestedConsumer {
             return;
         }
         try {
-            redis.opsForStream().createGroup(STREAM_KEY, ReadOffset.from("0-0"), groupName);
+            redis.opsForStream().createGroup(streamKey, ReadOffset.from("0-0"), groupName);
         } catch (RuntimeException e) {
             // 常见原因：消费组已存在（BUSYGROUP）或 stream 暂未创建；忽略并在消费时再兜底
             log.debug("初始化 task 消费组状态: {}", e.getMessage());
@@ -128,7 +145,7 @@ public class MessageIngestedConsumer {
             List<MapRecord<String, Object, Object>> records = redis.opsForStream().read(
                     Consumer.from(groupName, CONSUMER_NAME),
                     StreamReadOptions.empty().count(20),
-                    StreamOffset.create(STREAM_KEY, ReadOffset.lastConsumed()));
+                    StreamOffset.create(streamKey, ReadOffset.lastConsumed()));
             if (records == null || records.isEmpty()) {
                 return;
             }
@@ -147,7 +164,7 @@ public class MessageIngestedConsumer {
     void processAndAck(RecordId recordId, Map<Object, Object> payload) {
         try {
             handleRecord(payload);
-            redis.opsForStream().acknowledge(STREAM_KEY, groupName, recordId);
+            redis.opsForStream().acknowledge(streamKey, groupName, recordId);
         } catch (RuntimeException ex) {
             // 不 ack：留在 pending，由 reclaimStalePending() 重试，超限后进死信
             log.warn("处理 MessageIngested 事件失败，保留在 pending 等待重试 recordId={}", recordId, ex);
@@ -158,7 +175,7 @@ public class MessageIngestedConsumer {
     void reclaimStalePending() {
         PendingMessages pending;
         try {
-            pending = redis.opsForStream().pending(STREAM_KEY, groupName, Range.unbounded(), PENDING_SCAN_LIMIT);
+            pending = redis.opsForStream().pending(streamKey, groupName, Range.unbounded(), PENDING_SCAN_LIMIT);
         } catch (RuntimeException e) {
             // 消费组尚未建立等情况，交给正常读取的 NOGROUP 兜底
             return;
@@ -184,7 +201,7 @@ public class MessageIngestedConsumer {
         for (RecordId id : toClaim) {
             List<MapRecord<String, Object, Object>> claimed;
             try {
-                claimed = redis.opsForStream().claim(STREAM_KEY, groupName, CONSUMER_NAME,
+                claimed = redis.opsForStream().claim(streamKey, groupName, CONSUMER_NAME,
                         Duration.ofMillis(claimIdleMillis), id);
             } catch (RuntimeException e) {
                 log.warn("claim pending 消息失败 recordId={}", id, e);
@@ -212,8 +229,8 @@ public class MessageIngestedConsumer {
             dead.put("group", groupName);
             dead.put("reason", "EXCEEDED_MAX_DELIVERY_ATTEMPTS");
             dead.put("at", OffsetDateTime.now().toString());
-            redis.opsForStream().add(StreamRecords.mapBacked(dead).withStreamKey(DEAD_LETTER_STREAM));
-            redis.opsForStream().acknowledge(STREAM_KEY, groupName, id);
+            redis.opsForStream().add(StreamRecords.mapBacked(dead).withStreamKey(deadLetterStream()));
+            redis.opsForStream().acknowledge(streamKey, groupName, id);
             log.error("消息超过最大投递次数（{}），已转入死信 recordId={}", maxDeliveryAttempts, id);
         } catch (RuntimeException e) {
             log.warn("转入死信失败，记录仍留在 pending recordId={}", id, e);
