@@ -10,6 +10,8 @@ import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
 import com.soothingtech.glean.task.api.dto.TaskDetailView;
 import com.soothingtech.glean.task.api.dto.TaskListItemView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
+import com.soothingtech.glean.task.api.dto.SyncChangeView;
+import com.soothingtech.glean.task.api.dto.SyncChangesView;
 import com.soothingtech.glean.task.api.dto.TaskRevisionView;
 import com.soothingtech.glean.task.api.dto.TaskSourceView;
 import com.soothingtech.glean.task.domain.Task;
@@ -43,6 +45,9 @@ public class TaskQueryService implements TaskQueryFacade {
 
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 100;
+    /** 增量同步默认/上限条数 */
+    private static final int DEFAULT_SYNC_LIMIT = 100;
+    private static final int MAX_SYNC_LIMIT = 200;
     /** 修订历史默认返回条数与上限 */
     private static final int DEFAULT_REVISION_LIMIT = 20;
     private static final int MAX_REVISION_LIMIT = 50;
@@ -249,6 +254,79 @@ public class TaskQueryService implements TaskQueryFacade {
             return name == null ? null : String.valueOf(name);
         }
         return null;
+    }
+
+    /**
+/**
+     * 增量变更集（5.7.3.7 `/sync/changes`）：客户端重连后按游标拉取。
+     *
+     * <p>游标格式 `<updatedAt ISO>_<id>`，顺序按 (updatedAt DESC, id DESC)；
+     * 同一时刻的多条用 id 作次级键，服务端在内存里再裁一次，避免边界重复。
+     *
+     * <p>已知限制：只覆盖 task（plan/reminder/view 的变更后续接），且**不含删除墓碑**——
+     * 客户端需以全量刷新兜底。
+     */
+    @Transactional(readOnly = true)
+    public SyncChangesView changes(UUID userId, String sinceRaw, Integer limit) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        int size = limit == null ? DEFAULT_SYNC_LIMIT : Math.max(1, Math.min(MAX_SYNC_LIMIT, limit));
+
+        SyncCursor cursor = parseSyncCursor(sinceRaw);
+        // 多取 2 条：游标指向的那条可能也在结果里，且要判断"还有没有下一页"
+        int fetchSize = size + 2;
+        List<Task> fetched = cursor == null
+                ? taskRepository.findByUserIdOrderByUpdatedAtDescIdDesc(userId, PageRequest.of(0, fetchSize))
+                : taskRepository.findByUserIdAndUpdatedAtLessThanEqualOrderByUpdatedAtDescIdDesc(
+                        userId, cursor.updatedAt(), PageRequest.of(0, fetchSize));
+
+        List<Task> filtered = new ArrayList<>();
+        for (Task task : fetched) {
+            if (cursor == null || afterCursor(task, cursor)) {
+                filtered.add(task);
+            }
+        }
+        boolean hasMore = filtered.size() > size;
+        List<Task> page = filtered.size() > size ? filtered.subList(0, size) : filtered;
+        String nextCursor = page.isEmpty() ? null : toCursor(page.get(page.size() - 1));
+
+        List<SyncChangeView> items = page.stream()
+                .map(task -> new SyncChangeView("task", task.getId(), task.getStatus().code(),
+                        task.getVersion(), Times.of(task.getUpdatedAt())))
+                .toList();
+        return new SyncChangesView(items, hasMore ? nextCursor : null, OffsetDateTime.now());
+    }
+
+    /** 游标之后：updatedAt 更早，或同一时刻 id 更小（DESC 排序） */
+    private static boolean afterCursor(Task task, SyncCursor cursor) {
+        OffsetDateTime updatedAt = Times.of(task.getUpdatedAt());
+        if (updatedAt.isBefore(cursor.updatedAt())) {
+            return true;
+        }
+        return updatedAt.isEqual(cursor.updatedAt()) && task.getId().compareTo(cursor.id()) < 0;
+    }
+
+    private static String toCursor(Task task) {
+        return Times.of(task.getUpdatedAt()) + "_" + task.getId();
+    }
+
+    private static SyncCursor parseSyncCursor(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        int split = raw.lastIndexOf('_');
+        if (split <= 0 || split == raw.length() - 1) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "since 游标格式应为 <时间>_<id>");
+        }
+        try {
+            return new SyncCursor(OffsetDateTime.parse(raw.substring(0, split)),
+                    UUID.fromString(raw.substring(split + 1)));
+        } catch (RuntimeException e) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "since 游标格式应为 <时间>_<id>");
+        }
+    }
+
+    /** 增量同步游标（与列表的 Cursor 区分开） */
+    private record SyncCursor(OffsetDateTime updatedAt, UUID id) {
     }
 
     /**
