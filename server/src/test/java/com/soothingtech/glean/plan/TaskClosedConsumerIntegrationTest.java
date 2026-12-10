@@ -43,7 +43,7 @@ class TaskClosedConsumerIntegrationTest {
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry registry) {
-        registry.add("glean.plan.task-closed.stream-key", () -> STREAM);
+        registry.add("glean.events.task-closed-key", () -> STREAM);
         registry.add("glean.plan.task-closed.group-suffix", () -> UUID.randomUUID().toString().substring(0, 6));
     }
 
@@ -86,6 +86,7 @@ class TaskClosedConsumerIntegrationTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, task)).isEqualTo(1);
 
+        jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
         publishClosed(s.userId(), task, "DONE");
         consumer.pollStream();
 
@@ -93,6 +94,50 @@ class TaskClosedConsumerIntegrationTest {
                 "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM reminder WHERE task_id = ? AND state = 'ARMED'", Integer.class, task)).isZero();
+        cleanup();
+    }
+
+    /** 同一 eventId 重复投递只处理一次：第二次不应删掉此刻有效的方案 */
+    @Test
+    void duplicateEventIsIgnored() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(2).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "重复事件", day, day.plusHours(1));
+        replan(s);
+
+        jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
+        String eventId = publishClosed(s.userId(), task, "DONE");
+        consumer.pollStream();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
+
+        // 人为插一条新方案，再用同一 eventId 重放：应被去重跳过
+        jdbcTemplate.update(
+                "INSERT INTO plan (id, user_id, task_id, start_at, end_at, reason, solver, version, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, '重放保护', 'GREEDY', 0, now())",
+                UUID.randomUUID(), s.userId(), task, day, day.plusHours(1));
+        publishClosed(s.userId(), task, "DONE", eventId);
+        consumer.pollStream();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isEqualTo(1);
+        cleanup();
+    }
+
+    /** 晚到事件：任务已被撤销回 CONFIRMED 并重新排程，旧事件不能删掉新方案 */
+    @Test
+    void lateEventDoesNotDeleteActivePlan() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(3).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "晚到事件", day, day.plusHours(1));
+        replan(s);
+
+        // 任务回到 CONFIRMED（模拟 undo 后重新确认），但事件仍带着旧的 DONE
+        jdbcTemplate.update("UPDATE task SET status = 'CONFIRMED' WHERE id = ?", task);
+        publishClosed(s.userId(), task, "DONE");
+        consumer.pollStream();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isEqualTo(1);
         cleanup();
     }
 
@@ -107,15 +152,20 @@ class TaskClosedConsumerIntegrationTest {
                 .doesNotThrowAnyException();
     }
 
-    private void publishClosed(UUID userId, UUID taskId, String status) {
+    private String publishClosed(UUID userId, UUID taskId, String status) {
+        return publishClosed(userId, taskId, status, UUID.randomUUID().toString());
+    }
+
+    private String publishClosed(UUID userId, UUID taskId, String status, String eventId) {
         Map<String, String> payload = new LinkedHashMap<>();
-        payload.put("eventId", UUID.randomUUID().toString());
+        payload.put("eventId", eventId);
         payload.put("eventType", "TaskClosed");
         payload.put("taskId", taskId.toString());
         payload.put("userId", userId.toString());
         payload.put("status", status);
         payload.put("closedAt", OffsetDateTime.now().toString());
         redis.opsForStream().add(StreamRecords.mapBacked(payload).withStreamKey(STREAM));
+        return eventId;
     }
 
     private JsonNode replan(Session s) throws Exception {
