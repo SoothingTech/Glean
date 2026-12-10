@@ -4,9 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/api/http'
 import { sendDeviceHeartbeat } from '@/api/account'
+import { useClientConfigStore } from '@/stores/clientConfig'
 import logoGlean from '@/assets/logo-glean.png'
 
 const auth = useAuthStore()
+const clientConfig = useClientConfigStore()
 const router = useRouter()
 const route = useRoute()
 
@@ -38,6 +40,8 @@ onMounted(async () => {
   } catch (error) {
     notifyError(error)
   }
+  // 特性开关与上限：失败静默，页面按「未声明即可用」处理
+  void clientConfig.load()
 })
 
 onBeforeUnmount(() => {

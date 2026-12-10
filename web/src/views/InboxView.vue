@@ -5,8 +5,10 @@ import { cancelTask, confirmTask, doneTask, fetchInbox, patchTask, undoTask } fr
 import { exportTasksCsv } from '@/api/tasks'
 import { notifyError } from '@/api/http'
 import type { InboxItem, TaskStatus } from '@/types/api'
+import { useClientConfigStore } from '@/stores/clientConfig'
 
 const items = ref<InboxItem[]>([])
+const clientConfig = useClientConfigStore()
 const loading = ref(false)
 const filter = ref<'all' | 'PENDING_CONFIRM' | 'CANDIDATE'>('all')
 const editingId = ref<string | null>(null)
@@ -154,7 +156,12 @@ onMounted(load)
           <el-radio-button label="CANDIDATE">候选</el-radio-button>
         </el-radio-group>
         <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-        <el-button size="small" :loading="busyId === '__export__'" @click="downloadCsv">导出 CSV</el-button>
+        <el-button
+        v-if="clientConfig.enabled('csvExport')"
+        size="small"
+        :loading="busyId === '__export__'"
+        @click="downloadCsv"
+      >导出 CSV</el-button>
       </div>
 
       <el-empty v-if="!loading && items.length === 0" description="还没有待办：去「信息采集」粘贴一条消息试试" />
