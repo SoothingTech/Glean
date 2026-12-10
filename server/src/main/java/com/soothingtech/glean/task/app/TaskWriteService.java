@@ -63,7 +63,7 @@ public class TaskWriteService {
                                     "${glean.events.task-closed-key:glean:events:task_closed}")
                             String taskClosedStreamKey,
                             @org.springframework.beans.factory.annotation.Value(
-                                    "${glean.events.stream-maxlen:10000}")
+                                    "${glean.events.stream-maxlen:100000}")
                             long taskClosedMaxLen) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
