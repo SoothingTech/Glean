@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,13 +43,16 @@ public class TaskBatchService {
     private final TaskWriteService writeService;
     private final ConsentFacade consentFacade;
     private final StringRedisTemplate redis;
+    private final ObjectMapper objectMapper;
 
     public TaskBatchService(TaskWriteService writeService,
                             ConsentFacade consentFacade,
-                            StringRedisTemplate redis) {
+                            StringRedisTemplate redis,
+                            ObjectMapper objectMapper) {
         this.writeService = writeService;
         this.consentFacade = consentFacade;
         this.redis = redis;
+        this.objectMapper = objectMapper;
     }
 
     public BatchTaskResponse execute(UUID userId, BatchTaskRequest request, String idempotencyKey) {
@@ -65,11 +69,18 @@ public class TaskBatchService {
             throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400, "改期需要 windowStart 或 deadline");
         }
 
+        // 幂等键必须与载荷绑定：同一个 key 换 action/任务，属于误用，不能静默回放旧结果
+        String fingerprint = fingerprint(action, taskIds, request);
         String idemKey = idempotencyKey == null || idempotencyKey.isBlank()
                 ? null : IDEM_PREFIX + userId + ":" + idempotencyKey.trim();
-        String cached = readCached(idemKey);
+        CachedBatch cached = readCached(idemKey);
         if (cached != null) {
-            return parseCached(action, cached);
+            if (!fingerprint.equals(cached.fingerprint())) {
+                throw new BizException(ErrorCodes.IDEMPOTENT_CONFLICT, 409,
+                        "Idempotency-Key 已被另一个请求使用，请换一个 key");
+            }
+            return new BatchTaskResponse(cached.action(), cached.successCount(),
+                    cached.failedCount(), cached.results());
         }
 
         List<BatchTaskResultView> results = new ArrayList<>(taskIds.size());
@@ -82,13 +93,14 @@ public class TaskBatchService {
             } catch (BizException e) {
                 results.add(new BatchTaskResultView(taskId, false, e.getCode(), e.getMessage()));
             } catch (RuntimeException e) {
+                // 只记日志，不回传异常类名/消息：那属于内部细节（评审要求）
                 log.warn("批量操作单条失败 taskId={} action={}", taskId, action, e);
                 results.add(new BatchTaskResultView(taskId, false, ErrorCodes.INTERNAL_ERROR,
-                        "内部错误：" + e.getClass().getSimpleName()));
+                        "服务内部错误，请稍后重试"));
             }
         }
         BatchTaskResponse response = new BatchTaskResponse(action, success, taskIds.size() - success, results);
-        writeCached(idemKey, response);
+        writeCached(idemKey, fingerprint, response);
         return response;
     }
 
@@ -122,52 +134,69 @@ public class TaskBatchService {
         return new ArrayList<>(new LinkedHashSet<>(ids.stream().filter(java.util.Objects::nonNull).toList()));
     }
 
-    private String readCached(String key) {
+    /**
+     * 载荷指纹：同一个 Idempotency-Key 换了 action / 任务 / 时间，必须识别为误用而不是回放。
+     * 用排序后的 id 串，保证顺序不同但集合相同的请求视为同一载荷。
+     */
+    private static String fingerprint(String action, List<UUID> taskIds, BatchTaskRequest request) {
+        StringBuilder sb = new StringBuilder(action).append('|');
+        taskIds.stream().map(UUID::toString).sorted().forEach(id -> sb.append(id).append(','));
+        sb.append('|').append(request.windowStart()).append('|')
+                .append(request.windowEnd()).append('|').append(request.deadline());
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < 8; i++) {
+                hex.append(String.format("%02x", digest[i]));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 不可用", e);
+        }
+    }
+
+    private CachedBatch readCached(String key) {
         if (key == null) {
             return null;
         }
         try {
-            return redis.opsForValue().get(key);
+            String raw = redis.opsForValue().get(key);
+            if (raw == null) {
+                return null;
+            }
+            return objectMapper.readValue(raw, CachedBatch.class);
         } catch (RuntimeException e) {
-            log.warn("读取批量幂等缓存失败: {}", e.getMessage());
+            // 缓存损坏/格式变更：当作没有缓存，重新执行，不能因此 500
+            log.warn("批量幂等缓存读取失败，按无缓存处理: {}", e.getMessage());
             return null;
         }
     }
 
-    private void writeCached(String key, BatchTaskResponse response) {
+    private void writeCached(String key, String fingerprint, BatchTaskResponse response) {
         if (key == null) {
             return;
         }
         try {
-            redis.opsForValue().set(key, serialize(response), IDEM_TTL);
+            CachedBatch payload = new CachedBatch(
+                    fingerprint, response.action(), response.successCount(),
+                    response.failedCount(), response.results());
+            redis.opsForValue().set(key, objectMapper.writeValueAsString(payload), IDEM_TTL);
         } catch (RuntimeException e) {
             log.warn("写入批量幂等缓存失败: {}", e.getMessage());
         }
     }
 
-    /** 缓存里只存最小信息：逐条 ok/code + 汇总，避免序列化整对象 */
-    private static String serialize(BatchTaskResponse response) {
-        StringBuilder sb = new StringBuilder();
-        sb.append(response.action()).append('|').append(response.successCount()).append('|')
-                .append(response.failedCount());
-        for (BatchTaskResultView r : response.results()) {
-            sb.append('|').append(r.taskId()).append(',').append(r.ok() ? "1" : "0")
-                    .append(',').append(r.code() == null ? "" : r.code());
-        }
-        return sb.toString();
-    }
-
-    private static BatchTaskResponse parseCached(String action, String cached) {
-        String[] parts = cached.split("\\|", -1);
-        int success = Integer.parseInt(parts[1]);
-        int failed = Integer.parseInt(parts[2]);
-        List<BatchTaskResultView> results = new ArrayList<>();
-        for (int i = 3; i < parts.length; i++) {
-            String[] item = parts[i].split(",", -1);
-            boolean ok = "1".equals(item[1]);
-            results.add(new BatchTaskResultView(UUID.fromString(item[0]), ok,
-                    ok || item[2].isEmpty() ? null : item[2], null));
-        }
-        return new BatchTaskResponse(action, success, failed, results);
+    /**
+     * 幂等缓存内容。**必须带 fingerprint 与 action**：
+     * 前者防止「同 key 换载荷」被静默回放，后者保证回放响应的 action 是首次执行的动作
+     * （否则能把「确认」的结果标成 CANCEL）。
+     */
+    private record CachedBatch(
+            String fingerprint,
+            String action,
+            int successCount,
+            int failedCount,
+            List<BatchTaskResultView> results) {
     }
 }

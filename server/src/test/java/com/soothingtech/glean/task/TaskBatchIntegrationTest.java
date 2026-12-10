@@ -150,6 +150,10 @@ class TaskBatchIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
 
+        // 把任务改成 CANCELLED：若缓存失效而真执行，CONFIRM 会因非法流转失败（E2006），
+        // 这样断言才能真正判别"是回放还是又跑了一遍"
+        jdbcTemplate.update("UPDATE task SET status = 'CANCELLED' WHERE id = ?", task);
+
         // 同一个 key + 同一请求：直接回放，不再重复执行
         String second = mockMvc.perform(post("/api/v1/tasks/batch")
                         .header("Authorization", "Bearer " + s.accessToken())
@@ -162,7 +166,64 @@ class TaskBatchIntegrationTest {
         assertThat(objectMapper.readTree(second).path("data").path("successCount").asInt()).isEqualTo(1);
         assertThat(objectMapper.readTree(first).path("data").path("successCount").asInt()).isEqualTo(1);
         assertThat(objectMapper.readTree(second).path("data").path("results").size()).isEqualTo(1);
+        assertThat(objectMapper.readTree(second).path("data").path("action").asString()).isEqualTo("CONFIRM");
+        // 回放不改数据库：任务仍是 CANCELLED
+        assertThat(statusOf(task)).isEqualTo("CANCELLED");
         cleanup();
+    }
+
+    /** 同一个 key 换载荷属于误用：必须 409 E5004，不能静默回放旧结果 */
+    @Test
+    void sameKeyWithDifferentPayloadIsConflict() throws Exception {
+        Session s = newSession();
+        UUID a = seedTask(s.userId(), "幂等冲突 A");
+        UUID b = seedTask(s.userId(), "幂等冲突 B");
+        String key = "batch-" + UUID.randomUUID();
+        postBatchWithKey(s, key, "CONFIRM", List.of(a));
+
+        MvcResult res = mockMvc.perform(post("/api/v1/tasks/batch")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("CONFIRM", List.of(b), null, null)))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("code").asString()).isEqualTo("E5004");
+        cleanup();
+    }
+
+    /** 批量取消：CANDIDATE 直接取消，状态落 CANCELLED */
+    @Test
+    void cancelActionWorks() throws Exception {
+        Session s = newSession();
+        UUID task = seedTask(s.userId(), "批量取消");
+        JsonNode data = postBatch(s, "CANCEL", List.of(task), null);
+        assertThat(data.path("successCount").asInt()).isEqualTo(1);
+        assertThat(statusOf(task)).isEqualTo("CANCELLED");
+        cleanup();
+    }
+
+    /** 重复 id 去重后只执行一次 */
+    @Test
+    void duplicateIdsAreDeduplicated() throws Exception {
+        Session s = newSession();
+        UUID task = seedTask(s.userId(), "重复 id");
+        JsonNode data = postBatch(s, "CONFIRM", List.of(task, task, task), null);
+        assertThat(data.path("successCount").asInt()).isEqualTo(1);
+        assertThat(data.path("results").size()).isEqualTo(1);
+        cleanup();
+    }
+
+    private JsonNode postBatchWithKey(Session s, String key, String action, List<UUID> ids) throws Exception {
+        MvcResult res = mockMvc.perform(post("/api/v1/tasks/batch")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body(action, ids, null, null)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
     }
 
     private JsonNode postBatch(Session s, String action, List<UUID> ids,
