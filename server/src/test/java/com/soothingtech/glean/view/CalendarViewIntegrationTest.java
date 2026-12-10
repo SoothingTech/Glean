@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
@@ -29,6 +30,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 日历投影（#52）：左闭右开（含点事件）、终态排除、range 输出、参数校验。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 class CalendarViewIntegrationTest {
 
     private static final OffsetDateTime BASE = OffsetDateTime.parse("2026-12-10T00:00:00+08:00");

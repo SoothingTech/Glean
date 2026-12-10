@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.test.context.TestPropertySource;
@@ -26,6 +27,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 未配置时保持不校验（该默认行为由其它既有测试覆盖）。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 @TestPropertySource(properties = "glean.ingest.bot.webhook-secret=test-secret-123")
 class BotSecretIntegrationTest {
 

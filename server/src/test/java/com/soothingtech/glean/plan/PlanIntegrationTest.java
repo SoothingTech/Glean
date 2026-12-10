@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
@@ -33,6 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 排程骨架（#41）：贪心求解产出无冲突方案；重排取代旧方案；区间查询只返回与区间相交的当前方案。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 @org.springframework.test.context.TestPropertySource(properties = {
         // 关掉后台投递/对账：共享 Redis 里不应该被测试的定时器真投递
         "glean.remind.scheduler-enabled=false"

@@ -48,18 +48,20 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 
 - No H2 or Testcontainers. Tests use the real Postgres/Redis from `infra/docker-compose.yml` and run Flyway. Start Docker first or context loading fails.
 - Tests with `@ActiveProfiles("test")` get a disposable database per JVM: `TestDataSourceConfig` creates `glean_task_test_<random>` on first use and drops it on exit (`#74`). Override with `GLEAN_TEST_DB_NAME`, `GLEAN_TEST_DB_DROP_ON_EXIT`, or `GLEAN_TEST_DB_URL`.
-- Tests without the `test` profile (e.g. `ServerApplicationTests`, `IngestIntegrationTest`) still use the dev `glean` database. Do not assume a clean database.
+- All `@SpringBootTest` classes must use `@ActiveProfiles("test")`; they then get the disposable database above. Add the annotation to any new integration test. Pure unit tests need no infrastructure.
 - `IngestOcrIntegrationTest` also calls the real `external` service at `http://127.0.0.1:8001`; it fails when that service is down. Pure unit tests (`RulePrefilterTest`, `TextNormalizerTest`, `ChatScreenshotParserTest`, `ExternalClientTest`) need no infrastructure.
 - Integration tests are not isolated or rolled back; existing tests namespace data with random phone numbers.
 
 ## 本地测试与迁移（2026-12 更新）
 
-以下三条都是实测踩出来的，能省下新人半天：
+以下几条都是实测踩出来的，能省下新人半天：
 
-- **一次跑全量现在是稳的**：`cd server && .\mvnw.cmd clean test`（约 3–4 分钟，170+ 条）。
+- **一次跑全量现在是稳的**：`cd server && .\mvnw.cmd clean test`（约 2–3 分钟，230 条）。
   曾经大面积 `Failed to load ApplicationContext` 的根因是 PostgreSQL `53300 too many clients`——
   每个 `@SpringBootTest` 上下文自带连接池，缓存上下文叠加打满 `max_connections`。
   已通过 `spring.test.context.cache.maxSize=4` + 测试期 Hikari 连接数收紧修掉（#75）。
+- **所有 `@SpringBootTest` 都必须挂 `@ActiveProfiles("test")`**（#85）：它们会拿到一次性库，
+  不再读写开发库 `glean`。新增集成测试时不要漏这行。
 - **后台事件消费者在测试里默认关闭**（`glean.task.consumer-enabled=false`）。
   需要消费链路的用例（`TaskSkeleton*`、`DuplicateTaskConcurrency`、`ConsumerRetryTest`）用
   `@TestPropertySource` 显式打开；否则同一 JVM 内多个上下文会互相抢 Redis stream 里的消息（#77）。
@@ -69,8 +71,9 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 另外两条操作纪律：
 
 - 测试库：test profile 每次 JVM 自动创建 `glean_task_test_<随机>`，退出时自动删除（`#74`）。
-  需要保留现场排查时设 `GLEAN_TEST_DB_DROP_ON_EXIT=false`；默认 profile 的集成测试仍走 `SPRING_DATASOURCE_URL`（如 `glean_e2e`）。
-  重跑前 reset 库并执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，可显著减少偶发失败。
+  需要保留现场排查时设 `GLEAN_TEST_DB_DROP_ON_EXIT=false`。
+  开发库若遇到 `Migration checksum mismatch for version 6`（V6 曾在 rebase 中改写），用 `scripts/reset-dev-db.ps1` 重建；
+  重跑前也可执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，减少偶发失败。
 - **不要用「只在未合入分支上存在」的锚点做字符串替换**：本仓库已两次出现替换静默失效
   （路由挂载、Controller 端点各一次）。替换后必须校验锚点存在，并用构建产物/接口实调验证。
 
