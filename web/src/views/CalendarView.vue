@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { exportPlansIcs, fetchPlans, movePlan, replan } from '@/api/plans'
 import { notifyError } from '@/api/http'
@@ -180,9 +180,32 @@ async function ack(item: ReminderItem) {
   }
 }
 
+/**
+ * 准实时刷新：提醒由服务端 `pollDue` 标记为 SENT，前端没有推送通道，
+ * 这里每 30s 拉一次 pending，并在页面重新可见时立刻刷新。
+ *
+ * <p><b>为什么先轮询</b>：真正的 WS/SSE 通道需要鉴权（EventSource 不能带 header）、
+ * 连接管理与重连补偿；而 `ReminderFired` 事件已经就位，后续接入时不需要改提醒主流程。
+ * 见 docs/adr/0008-reminder-delivery-polling-first.md。
+ */
+const REMINDER_REFRESH_MS = 30_000
+let reminderTimer: ReturnType<typeof setInterval> | null = null
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') void loadReminders()
+}
+
 onMounted(() => {
   void load()
   void loadReminders()
+  reminderTimer = setInterval(() => void loadReminders(), REMINDER_REFRESH_MS)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+onBeforeUnmount(() => {
+  if (reminderTimer) clearInterval(reminderTimer)
+  reminderTimer = null
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
