@@ -22,6 +22,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -79,6 +81,26 @@ class TaskExportIntegrationTest {
         String dataLine = lines[1];
         String[] cols = dataLine.split(",", 3);
         assertThat(cols[0]).isEqualTo(cols[1]);
+    }
+
+    /** L0 用户不能导出：导出是个人数据的批量外带，必须过同意级别门禁 */
+    @Test
+    void l0UserCannotExport() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + java.util.UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        seedTask(s.userId(), "L0 不该导出", "CONFIRMED");
+
+        MvcResult res = mockMvc.perform(get("/api/v1/export/tasks.csv")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"))
+                .andReturn();
+        // 响应体必须没有 CSV 内容（不能"报错但泄露了数据"）
+        assertThat(res.getResponse().getContentAsString()).doesNotContain("L0 不该导出");
     }
 
     /** 公式注入：= + - @ 开头的单元格必须前置单引号（OWASP CSV Injection） */
