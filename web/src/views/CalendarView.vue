@@ -144,9 +144,15 @@ async function onDrop(slotStart: Date) {
   }
 }
 
+let reminderSeq = 0
+
 async function loadReminders() {
+  // 递增序号：慢响应/乱序返回时丢弃旧结果，避免覆盖 ack/snooze 之后的新列表
+  const seq = ++reminderSeq
   try {
-    reminders.value = await fetchPendingReminders()
+    const items = await fetchPendingReminders()
+    if (seq !== reminderSeq) return
+    reminders.value = items
   } catch {
     // 通知中心拉取失败不该影响日程主视图，静默即可
   }
@@ -191,20 +197,40 @@ async function ack(item: ReminderItem) {
 const REMINDER_REFRESH_MS = 30_000
 let reminderTimer: ReturnType<typeof setInterval> | null = null
 
+function stopReminderTimer() {
+  if (reminderTimer) {
+    clearInterval(reminderTimer)
+    reminderTimer = null
+  }
+}
+
+function startReminderTimer() {
+  stopReminderTimer()
+  reminderTimer = setInterval(() => void loadReminders(), REMINDER_REFRESH_MS)
+}
+
+/**
+ * 页面隐藏时停表（不要在白屏后台每 30s 打一次请求），
+ * 重新可见时立刻补拉一次再重新开表——比"隐藏也在跑 + 可见再补一次"少一半请求。
+ */
 function onVisibilityChange() {
-  if (document.visibilityState === 'visible') void loadReminders()
+  if (document.visibilityState === 'visible') {
+    void loadReminders()
+    startReminderTimer()
+  } else {
+    stopReminderTimer()
+  }
 }
 
 onMounted(() => {
   void load()
   void loadReminders()
-  reminderTimer = setInterval(() => void loadReminders(), REMINDER_REFRESH_MS)
+  startReminderTimer()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
-  if (reminderTimer) clearInterval(reminderTimer)
-  reminderTimer = null
+  stopReminderTimer()
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
