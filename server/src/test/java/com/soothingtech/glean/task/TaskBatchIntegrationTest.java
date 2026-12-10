@@ -43,6 +43,9 @@ class TaskBatchIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
+
     private MockMvc mockMvc;
 
     private final List<UUID> tasks = new ArrayList<>();
@@ -191,6 +194,32 @@ class TaskBatchIntegrationTest {
         assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
                 .path("code").asString()).isEqualTo("E5004");
         cleanup();
+    }
+
+    /** 同一个幂等键正在处理中时，第二个请求应 409：缓存不是锁，不能让它双执行 */
+    @Test
+    void concurrentSameKeyIsRejectedWhileLocked() throws Exception {
+        Session s = newSession();
+        UUID task = seedTask(s.userId(), "并发锁");
+        String key = "batch-lock-" + UUID.randomUUID();
+        // 预置锁，模拟"另一个请求正在处理"
+        redis.opsForValue().set("task:batch:lock:task:batch:idem:" + s.userId() + ":" + key,
+                "1", java.time.Duration.ofSeconds(30));
+        try {
+            MvcResult res = mockMvc.perform(post("/api/v1/tasks/batch")
+                            .header("Authorization", "Bearer " + s.accessToken())
+                            .header("Idempotency-Key", key)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body("CONFIRM", List.of(task), null, null)))
+                    .andExpect(status().isConflict())
+                    .andReturn();
+            assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
+                    .path("code").asString()).isEqualTo("E5004");
+            assertThat(statusOf(task)).isEqualTo("CANDIDATE");   // 没被执行
+        } finally {
+            redis.delete("task:batch:lock:task:batch:idem:" + s.userId() + ":" + key);
+            cleanup();
+        }
     }
 
     /** 批量取消：CANDIDATE 直接取消，状态落 CANCELLED */

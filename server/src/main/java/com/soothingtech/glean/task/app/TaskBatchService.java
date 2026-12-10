@@ -38,7 +38,10 @@ public class TaskBatchService {
     /** 文档约定：一次最多 50 条 */
     static final int MAX_BATCH = 50;
     private static final String IDEM_PREFIX = "task:batch:idem:";
+    private static final String LOCK_PREFIX = "task:batch:lock:";
     private static final Duration IDEM_TTL = Duration.ofHours(24);
+    /** 处理锁只覆盖一次请求的时间；拿不到说明另一个请求正在跑同一个 key */
+    private static final Duration LOCK_TTL = Duration.ofSeconds(30);
 
     private final TaskWriteService writeService;
     private final ConsentFacade consentFacade;
@@ -82,6 +85,55 @@ public class TaskBatchService {
             return new BatchTaskResponse(cached.action(), cached.successCount(),
                     cached.failedCount(), cached.results());
         }
+
+        // 缓存不是锁：并发重试时两个请求都可能读到空缓存并各自执行一遍。
+        // 用一个短 TTL 的 SETNX 锁把同一 key 的并发请求挡在门外。
+        String lockKey = idemKey == null ? null : LOCK_PREFIX + idemKey;
+        boolean locked = acquireLock(lockKey);
+        try {
+            return executeLocked(userId, request, action, taskIds, fingerprint, idemKey);
+        } finally {
+            releaseLock(lockKey, locked);
+        }
+    }
+
+    private boolean acquireLock(String lockKey) {
+        if (lockKey == null) {
+            return false;
+        }
+        try {
+            Boolean acquired = redis.opsForValue().setIfAbsent(lockKey, "1", LOCK_TTL);
+            if (!Boolean.TRUE.equals(acquired)) {
+                throw new BizException(ErrorCodes.IDEMPOTENT_CONFLICT, 409,
+                        "相同幂等键的请求正在处理中，请稍后重试");
+            }
+            return true;
+        } catch (BizException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            // Redis 异常时不阻断业务：宁可可能重复执行，也不要整批失败
+            log.warn("批量幂等锁获取失败，降级为无锁: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private void releaseLock(String lockKey, boolean locked) {
+        if (lockKey == null || !locked) {
+            return;
+        }
+        try {
+            redis.delete(lockKey);
+        } catch (RuntimeException e) {
+            log.debug("释放批量幂等锁失败（会随 TTL 过期）: {}", e.getMessage());
+        }
+    }
+
+    private BatchTaskResponse executeLocked(UUID userId,
+                                            BatchTaskRequest request,
+                                            String action,
+                                            List<UUID> taskIds,
+                                            String fingerprint,
+                                            String idemKey) {
 
         List<BatchTaskResultView> results = new ArrayList<>(taskIds.size());
         int success = 0;
