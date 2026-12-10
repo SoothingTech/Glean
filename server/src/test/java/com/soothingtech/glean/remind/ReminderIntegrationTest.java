@@ -362,6 +362,37 @@ class ReminderIntegrationTest {
                 .andExpect(jsonPath("$.code").value("E5005"));
     }
 
+    /**
+     * 越权：别人的提醒不能 ack、也不能 snooze。
+     * 提醒 id 可被猜到，按 userId 过滤是唯一防线；两者都应回 E4001（不区分"不存在"与"不是你的"）。
+     */
+    @Test
+    void otherUsersReminderCannotBeAckedOrSnoozed() throws Exception {
+        Session owner = newSession();
+        UUID taskId = seedTask(owner.userId(), "别人的提醒", OffsetDateTime.now(ZONE).plusDays(2), null);
+        UUID reminderId = UUID.randomUUID();
+        OffsetDateTime past = OffsetDateTime.now().minusMinutes(1);
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'ARMED', now())",
+                reminderId, owner.userId(), taskId, past);
+
+        Session stranger = newSession();
+        mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/ack")
+                        .header("Authorization", "Bearer " + stranger.accessToken()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("E4001"));
+        mockMvc.perform(post("/api/v1/reminders/" + reminderId + "/snooze")
+                        .header("Authorization", "Bearer " + stranger.accessToken())
+                        .param("snoozeUntil", OffsetDateTime.now().plusHours(1).toString()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("E4001"));
+        // 原提醒不受影响
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT state FROM reminder WHERE id = ?", String.class, reminderId)).isEqualTo("ARMED");
+        cleanup();
+    }
+
     private void cleanup() {
         // 先清 Redis 队列成员，再删行：否则会留下孤儿成员（评审 B1）
         for (UUID taskId : tasks) {

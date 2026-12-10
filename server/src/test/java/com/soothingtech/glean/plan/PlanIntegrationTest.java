@@ -359,6 +359,30 @@ class PlanIntegrationTest {
         expectConsentDenied(get("/api/v1/export/plans.ics"), s);
     }
 
+    /**
+     * 越权：别人的方案不能被改期。方案 id 可被猜到/泄漏，按 userId 过滤是唯一防线。
+     */
+    @Test
+    void otherUsersPlanCannotBeMoved() throws Exception {
+        Session owner = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(10);
+        seedTask(owner.userId(), "别人的方案", day, day.plusHours(1), "CONFIRMED");
+        List<JsonNode> plans = replan(owner);
+        assertThat(plans).isNotEmpty();
+        UUID planId = UUID.fromString(plans.get(0).path("id").asString());
+
+        Session stranger = newSession();
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/" + planId + "/move")
+                        .header("Authorization", "Bearer " + stranger.accessToken())
+                        .param("start", day.plusHours(2).toString())
+                        .param("end", day.plusHours(3).toString()))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("code").asString()).isEqualTo("E3002");
+        cleanup();
+    }
+
     private void expectConsentDenied(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
                                      Session s) throws Exception {
         mockMvc.perform(request.header("Authorization", "Bearer " + s.accessToken()))
