@@ -95,8 +95,14 @@ public class TaskClosedConsumer {
         }
         try {
             redis.opsForStream().createGroup(streamKey, ReadOffset.from("0-0"), groupName);
+            log.info("TaskClosed 消费组已创建（从 0-0 起，历史事件由 '>' 依次投递） group={}", groupName);
         } catch (RuntimeException e) {
-            log.debug("初始化 TaskClosed 消费组状态: {}", e.getMessage());
+            String message = String.valueOf(e.getMessage());
+            if (message.contains("BUSYGROUP")) {
+                log.debug("TaskClosed 消费组已存在 group={}", groupName);
+            } else {
+                log.debug("初始化 TaskClosed 消费组状态: {}", message);
+            }
         }
     }
 
@@ -151,6 +157,7 @@ public class TaskClosedConsumer {
             return;
         }
         try {
+            ensureGroupIfNeeded();
             reclaimStalePending();
             List<MapRecord<String, Object, Object>> records = readNew();
             if (records == null || records.isEmpty()) {
@@ -169,15 +176,35 @@ public class TaskClosedConsumer {
         }
     }
 
+    /**
+     * 每轮先确保消费组存在：流存在但组缺失（首次启动、组被删、Redis 重建）时就地建组并排空历史。
+     *
+     * <p>为什么不用异常识别：Spring 把 Redis 错误包成 {@code Error in execution}，
+     * NOGROUP 藏在 cause 链里，字符串匹配很脆（自测踩过）。
+     *
+     * <p>注意：组建在 {@code 0-0} 后用 {@code >} 读取会依次投递历史事件；
+     * 用显式 ID 读到的只是本消费者的 PEL，**不是**历史（自测踩过）。
+     */
+    private void ensureGroupIfNeeded() {
+        try {
+            if (!Boolean.TRUE.equals(redis.hasKey(streamKey))) {
+                return;   // 流都还没有，自然没有事件
+            }
+            redis.opsForStream().createGroup(streamKey, ReadOffset.from("0-0"), groupName);
+            log.info("TaskClosed 消费组已创建（从 0-0 起，历史由 '>' 依次投递） group={}", groupName);
+        } catch (RuntimeException e) {
+            // BUSYGROUP（已存在）是正常路径；其它异常下一轮再试
+            log.debug("确保 TaskClosed 消费组: {}", e.getMessage());
+        }
+    }
+
     /** 读新消息；消费组不存在（NOGROUP）时就地重建并重试一次（评审：启动瞬间 Redis 不可用会永久静默） */
     private List<MapRecord<String, Object, Object>> readNew() {
         try {
-            return redis.opsForStream().read(
-                    Consumer.from(groupName, CONSUMER_NAME),
-                    StreamReadOptions.empty().count(READ_COUNT),
-                    StreamOffset.create(streamKey, ReadOffset.lastConsumed()));
+            return readWith(ReadOffset.lastConsumed());
         } catch (RuntimeException e) {
-            if (!String.valueOf(e.getMessage()).contains("NOGROUP")) {
+            // Spring 会把 Redis 错误包成 "Error in execution"，NOGROUP 在 cause 链里（自测发现）
+            if (!isNoGroup(e)) {
                 throw e;
             }
             log.info("TaskClosed 消费组丢失，重建 group={}", groupName);
@@ -186,11 +213,28 @@ public class TaskClosedConsumer {
             } catch (RuntimeException ignored) {
                 log.debug("重建 TaskClosed 消费组失败: {}", ignored.getMessage());
             }
-            return redis.opsForStream().read(
-                    Consumer.from(groupName, CONSUMER_NAME),
-                    StreamReadOptions.empty().count(READ_COUNT),
-                    StreamOffset.create(streamKey, ReadOffset.lastConsumed()));
+            // 组建在 0-0：'>' 会把「组丢失期间」写入的事件依次投递（XREADGROUP 传显式 ID 只读 PEL，不是历史）
+            return readWith(ReadOffset.lastConsumed());
         }
+    }
+
+    /** 判定是否是「消费组/流不存在」：需要遍历 cause 链，Spring 外层只报 "Error in execution" */
+    private static boolean isNoGroup(Throwable error) {
+        Throwable current = error;
+        for (int depth = 0; current != null && depth < 10; depth++) {
+            if (String.valueOf(current.getMessage()).contains("NOGROUP")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private List<MapRecord<String, Object, Object>> readWith(ReadOffset offset) {
+        return redis.opsForStream().read(
+                Consumer.from(groupName, CONSUMER_NAME),
+                StreamReadOptions.empty().count(READ_COUNT),
+                StreamOffset.create(streamKey, offset));
     }
 
     /** 回收超时未 ack 的记录；超过投递上限进死信 */

@@ -72,6 +72,7 @@ class TaskClosedConsumerIntegrationTest {
         this.mockMvc = MockMvcBuilders.webAppContextSetup(wac)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
                 .build();
+        // 不在此处删流/建组：各用例自己发布并显式处理，避免与后台 @Scheduled 抢消息导致不确定
     }
 
     @Test
@@ -81,6 +82,9 @@ class TaskClosedConsumerIntegrationTest {
         UUID task = seedTask(s.userId(), "TaskClosed 用例", day, day.plusHours(1));
         replan(s);
 
+        // 自检：消费端用的流 key 必须与本用例发布的一致
+        assertThat(consumer.streamKey()).isEqualTo(STREAM);
+
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM plan WHERE task_id = ? AND superseded_by IS NULL", Integer.class, task)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
@@ -88,7 +92,7 @@ class TaskClosedConsumerIntegrationTest {
 
         jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
         publishClosed(s.userId(), task, "DONE");
-        consumer.pollStream();
+        handleLatest();
 
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
@@ -107,7 +111,7 @@ class TaskClosedConsumerIntegrationTest {
 
         jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
         String eventId = publishClosed(s.userId(), task, "DONE");
-        consumer.pollStream();
+        handleLatest();
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
 
@@ -117,7 +121,7 @@ class TaskClosedConsumerIntegrationTest {
                         + "VALUES (?, ?, ?, ?, ?, '重放保护', 'GREEDY', 0, now())",
                 UUID.randomUUID(), s.userId(), task, day, day.plusHours(1));
         publishClosed(s.userId(), task, "DONE", eventId);
-        consumer.pollStream();
+        handleLatest();
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isEqualTo(1);
         cleanup();
@@ -134,10 +138,29 @@ class TaskClosedConsumerIntegrationTest {
         // 任务回到 CONFIRMED（模拟 undo 后重新确认），但事件仍带着旧的 DONE
         jdbcTemplate.update("UPDATE task SET status = 'CONFIRMED' WHERE id = ?", task);
         publishClosed(s.userId(), task, "DONE");
-        consumer.pollStream();
+        handleLatest();
 
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isEqualTo(1);
+        cleanup();
+    }
+
+    /** 消费组被删掉（NOGROUP）后能自愈：重建组并继续消费，不会永久静默 */
+    @Test
+    void recreatesConsumerGroupAfterItDisappears() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(4).truncatedTo(ChronoUnit.DAYS).plusHours(9);
+        UUID task = seedTask(s.userId(), "组重建", day, day.plusHours(1));
+        replan(s);
+        jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", task);
+
+        // 清空流（连组一起消失），再发布：pollStream 必须自己把组建回来并从 0-0 排空
+        redis.delete(STREAM);
+        publishClosed(s.userId(), task, "DONE");
+        consumer.pollStream();
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM plan WHERE task_id = ?", Integer.class, task)).isZero();
         cleanup();
     }
 
@@ -150,6 +173,15 @@ class TaskClosedConsumerIntegrationTest {
         redis.opsForStream().add(StreamRecords.mapBacked(payload).withStreamKey(STREAM));
         org.assertj.core.api.Assertions.assertThatCode(() -> consumer.pollStream())
                 .doesNotThrowAnyException();
+    }
+
+    /** 从流里读最新一条并直接交给 handle：绕开消费组，避免与后台调度器竞争 */
+    private void handleLatest() {
+        var records = redis.opsForStream()
+                .range(STREAM, org.springframework.data.domain.Range.unbounded());
+        assertThat(records).isNotNull();
+        assertThat(records).isNotEmpty();
+        consumer.handle(records.get(records.size() - 1));
     }
 
     private String publishClosed(UUID userId, UUID taskId, String status) {
