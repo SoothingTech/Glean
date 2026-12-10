@@ -209,3 +209,131 @@ export interface RetryItemView {
   nextRetryAt: string
   createdAt: string
 }
+
+// ===== 视图聚合与任务写路径（#50 / #52 / #34）=====
+
+export interface ViewRange {
+  from: string
+  to: string
+}
+
+/** 视图统一外壳：{ kind, range, items, nextCursor } */
+export interface ViewShell<T> {
+  kind: 'card' | 'calendar' | string
+  range: ViewRange | null
+  items: T[]
+  nextCursor: string | null
+}
+
+export type TaskStatus =
+  | 'CANDIDATE'
+  | 'PENDING_CONFIRM'
+  | 'CONFIRMED'
+  | 'SCHEDULED'
+  | 'DONE'
+  | 'CANCELLED'
+  | 'EXPIRED'
+
+/** 收件箱条目（GET /api/v1/views/inbox） */
+export interface InboxItem {
+  taskId: string
+  title: string
+  type: string | null
+  status: TaskStatus
+  confidence: number
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  evidence: Record<string, unknown>
+  sourceText: string | null
+  version: number
+  createdAt: string
+}
+
+/** 任务详情（写路径返回） */
+export interface TaskDetail {
+  id: string
+  title: string
+  type: string | null
+  typeLabel: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  placeId: string | null
+  confidence: number
+  status: TaskStatus
+  statusLabel: string
+  evidence: Record<string, unknown>
+  sourceMessageId: string
+  source: unknown
+  degradedReason: string | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 字段级证据区间：span 以「码位」计，与原文一致 */
+export interface EvidenceSpan {
+  span: [number, number]
+  text: string
+}
+
+export interface ConfidenceExplainNode {
+  value: number
+  weight: number
+  contribution: number
+}
+
+/** 判读依据：字段区间 + 置信度明细（#33 起才有后者） */
+export interface TaskEvidence {
+  type?: EvidenceSpan
+  title?: EvidenceSpan
+  time?: EvidenceSpan
+  place?: EvidenceSpan
+  degraded?: boolean
+  degradedReason?: string
+  confidenceTotal?: number
+  confidenceParts?: Record<string, number>
+  confidencePartsUsed?: string[]
+  confidenceExplain?: Record<string, ConfidenceExplainNode>
+  extractTrace?: { rule: string; prompt: string; modelUsed: boolean }
+}
+
+export interface TaskDetailFull {
+  id: string
+  title: string
+  type: string | null
+  typeLabel: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  placeId: string | null
+  confidence: number
+  status: TaskStatus
+  statusLabel: string
+  timePrecision: string | null
+  evidence: TaskEvidence
+  degradedReason: string | null
+  sourceMessageId: string
+  source: {
+    messageId: string
+    text: string
+    capturedAt: string | null
+    sourceType: string | null
+  } | null
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/** 任务修订记录（GET /tasks/{id}/revisions） */
+export interface TaskRevisionItem {
+  id: string
+  taskId: string
+  version: number
+  action: string
+  before: Record<string, unknown>
+  after: Record<string, unknown>
+  actor: string | null
+  createdAt: string
+}

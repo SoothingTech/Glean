@@ -17,9 +17,19 @@ const router = createRouter({
       children: [
         { path: '', redirect: '/ingest' },
         {
+          path: 'inbox',
+          name: 'inbox',
+          component: () => import('@/views/InboxView.vue'),
+        },
+        {
           path: 'ingest',
           name: 'ingest',
           component: () => import('@/views/IngestView.vue'),
+        },
+        {
+          path: 'tasks/:id',
+          name: 'task-detail',
+          component: () => import('@/views/TaskDetailView.vue'),
         },
         {
           path: 'consent',
