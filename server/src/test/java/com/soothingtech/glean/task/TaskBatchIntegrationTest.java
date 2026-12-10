@@ -24,6 +24,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -220,6 +222,26 @@ class TaskBatchIntegrationTest {
             redis.delete("task:batch:lock:task:batch:idem:" + s.userId() + ":" + key);
             cleanup();
         }
+    }
+
+    /** L0 用户不能批量写（E5005）：批量是写操作，门禁与单条接口一致 */
+    @Test
+    void l0UserCannotBatch() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        UUID task = seedTask(s.userId(), "L0 批量");
+        mockMvc.perform(post("/api/v1/tasks/batch")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body("CONFIRM", List.of(task), null, null)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
+        assertThat(statusOf(task)).isEqualTo("CANDIDATE");
+        cleanup();
     }
 
     /** 批量取消：CANDIDATE 直接取消，状态落 CANCELLED */
