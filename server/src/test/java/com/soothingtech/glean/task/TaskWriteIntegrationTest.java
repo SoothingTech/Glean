@@ -192,6 +192,37 @@ class TaskWriteIntegrationTest {
         cleanup();
     }
 
+    /**
+     * 越权：别人的任务不能改、不能确认；必须回 E2001（不区分"不存在"与"不是你的"，避免泄露存在性）。
+     * 同时断言数据没被改动——只查状态码可能漏掉"改了但返回 404"的实现。
+     */
+    @Test
+    void otherUsersTaskCannotBeModified() throws Exception {
+        Session owner = newSession();
+        UUID taskId = seedTask(owner.userId(), "别人的任务");
+        Session stranger = newSession();
+
+        MvcResult patchRes = mockMvc.perform(patch("/api/v1/tasks/" + taskId)
+                        .header("Authorization", "Bearer " + stranger.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"title\":\"被篡改\"}"))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        assertThat(code(patchRes)).isEqualTo("E2001");
+
+        MvcResult confirmRes = mockMvc.perform(post("/api/v1/tasks/" + taskId + "/confirm")
+                        .header("Authorization", "Bearer " + stranger.accessToken()))
+                .andExpect(status().isNotFound())
+                .andReturn();
+        assertThat(code(confirmRes)).isEqualTo("E2001");
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT title FROM task WHERE id = ?", String.class, taskId)).isEqualTo("别人的任务");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM task WHERE id = ?", String.class, taskId)).isEqualTo("CANDIDATE");
+        cleanup();
+    }
+
     private JsonNode postOk(Session s, String url, String ifMatch) throws Exception {
         var builder = post(url).header("Authorization", "Bearer " + s.accessToken());
         if (ifMatch != null) {

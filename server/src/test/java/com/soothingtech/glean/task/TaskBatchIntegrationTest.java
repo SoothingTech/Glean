@@ -224,6 +224,28 @@ class TaskBatchIntegrationTest {
         }
     }
 
+    /** 越权：批量操作别人的任务，逐条失败为 E2001，且任务状态不变 */
+    @Test
+    void batchOnOtherUsersTaskReportsNotFound() throws Exception {
+        Session owner = newSession();
+        UUID task = seedTask(owner.userId(), "别人的批量任务");
+
+        Session stranger = newSession();
+        JsonNode data = objectMapper.readTree(
+                mockMvc.perform(post("/api/v1/tasks/batch")
+                                .header("Authorization", "Bearer " + stranger.accessToken())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(body("CONFIRM", List.of(task), null, null)))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).path("data");
+
+        assertThat(data.path("successCount").asInt()).isZero();
+        assertThat(data.path("failedCount").asInt()).isEqualTo(1);
+        assertThat(data.path("results").get(0).path("code").asString()).isEqualTo("E2001");
+        assertThat(statusOf(task)).isEqualTo("CANDIDATE");
+        cleanup();
+    }
+
     /** L0 用户不能批量写（E5005）：批量是写操作，门禁与单条接口一致 */
     @Test
     void l0UserCannotBatch() throws Exception {
