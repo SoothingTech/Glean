@@ -22,6 +22,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -86,6 +88,21 @@ class SyncChangesIntegrationTest {
         assertThat(data2.path("items").get(0).path("id").asString()).isEqualTo(first.toString());
         assertThat(data2.path("nextCursor").isNull() || data2.path("nextCursor").isMissingNode()).isTrue();
         assertThat(data2.path("serverTs").asString()).isNotEmpty();
+    }
+
+    /** L0 用户不能拉增量变更集：它含任务 id 与状态，属于用户数据 */
+    @Test
+    void l0UserCannotSync() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + java.util.UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/sync/changes")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
     }
 
     @Test
