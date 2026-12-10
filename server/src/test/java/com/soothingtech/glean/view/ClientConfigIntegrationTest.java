@@ -38,6 +38,9 @@ class ClientConfigIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private org.springframework.context.ApplicationContext context;
+
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -62,10 +65,14 @@ class ClientConfigIntegrationTest {
                 .andReturn();
         JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
 
-        // 开关按容器里的 bean 判断：本分支只有视图聚合，其余模块尚未合入
+        // 开关必须与容器里的 bean 一致（合入更多模块后自动变真，测试不写死分支状态）
+        assertFlag(data, "batchTasks", "taskBatchService");
+        assertFlag(data, "csvExport", "taskExportController");
+        assertFlag(data, "icsExport", "planExportController");
+        assertFlag(data, "syncChanges", "syncController");
+        assertFlag(data, "calendarView", "calendarProjector");
+        assertFlag(data, "llmExtraction", "extractionGateway");
         assertThat(data.path("features").path("calendarView").asBoolean()).isTrue();
-        assertThat(data.path("features").path("icsExport").asBoolean()).isFalse();
-        assertThat(data.path("features").path("batchTasks").asBoolean()).isFalse();
         assertThat(data.path("limits").path("maxAttachmentMb").asInt()).isEqualTo(10);
         assertThat(data.path("limits").path("maxAudioMb").asInt()).isEqualTo(20);
         assertThat(data.path("limits").path("batchMaxItems").asInt()).isEqualTo(50);
@@ -73,6 +80,12 @@ class ClientConfigIntegrationTest {
         assertThat(data.path("thresholds").path("cardConfirm").asDouble()).isEqualTo(0.60);
         assertThat(data.path("remind").path("quietHours").asString()).isEqualTo("23:00-07:00");
         assertThat(data.path("version").asString()).hasSize(16);
+    }
+
+    private void assertFlag(JsonNode data, String flag, String beanName) {
+        assertThat(data.path("features").path(flag).asBoolean())
+                .as("feature %s 应与 bean %s 的存在性一致", flag, beanName)
+                .isEqualTo(context.containsBean(beanName));
     }
 
     @Test
