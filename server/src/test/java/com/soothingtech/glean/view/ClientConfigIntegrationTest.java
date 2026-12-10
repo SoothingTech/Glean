@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -102,6 +103,16 @@ class ClientConfigIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + UUID.randomUUID() + "\"}"))
                 .andExpect(status().isOk());
+        // 控制组：先证明 L0 真的生效，否则"能拿到配置"这条断言可能恒真（审查指出）
+        mockMvc.perform(get("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.level").value("L0"));
+        mockMvc.perform(get("/api/v1/tasks")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
+
         mockMvc.perform(get("/api/v1/config/client")
                         .header("Authorization", "Bearer " + s.accessToken()))
                 .andExpect(status().isOk());
