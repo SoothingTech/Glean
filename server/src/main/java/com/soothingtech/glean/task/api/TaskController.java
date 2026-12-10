@@ -55,6 +55,16 @@ public class TaskController {
         return ApiResponse.ok(service.list(principal.userId(), status, type, cursor, limit));
     }
 
+    /** 修订历史（F09 溯源）：按版本倒序，limit 默认 20、上限 50 */
+    @GetMapping("/{id}/revisions")
+    public ApiResponse<java.util.List<com.soothingtech.glean.task.api.dto.TaskRevisionView>> revisions(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "limit", required = false) Integer limit,
+            @RequestParam(value = "before", required = false) Integer before) {
+        return ApiResponse.ok(service.revisions(principal.userId(), id, limit, before));
+    }
+
     /** 任务详情，含 source.text 原文 */
     @GetMapping("/{id}")
     public ApiResponse<TaskDetailView> detail(
@@ -62,8 +72,7 @@ public class TaskController {
             @PathVariable("id") UUID id) {
         return ApiResponse.ok(service.detail(principal.userId(), id));
     }
-
-
+  
     /**
      * 批量确认 / 忽略 / 改期（5.7.3.3，≤50 条）。
      * 逐条独立事务、部分成功；带 \`Idempotency-Key\` 时首次响应缓存 24h。
