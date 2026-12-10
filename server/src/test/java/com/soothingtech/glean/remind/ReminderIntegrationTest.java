@@ -40,7 +40,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @TestPropertySource(properties = {
         "glean.remind.suppress.quiet-start=00:00",
-        "glean.remind.suppress.quiet-end=00:00"
+        "glean.remind.suppress.quiet-end=00:00",
+        // 独立流 key：断言 ReminderFired 时不与其它上下文/运行互相干扰
+        "glean.events.reminder-fired-key=test:glean:events:reminder_fired"
 })
 class ReminderIntegrationTest {
 
@@ -157,6 +159,40 @@ class ReminderIntegrationTest {
         assertThat(state).isEqualTo("SENT");
         assertThat(result).isEqualTo("DELIVERED");
         assertThat(redis.opsForZSet().score(ReminderService.ZSET_KEY, reminderId.toString())).isNull();
+
+        // 投递要发 ReminderFired（5.4.2）：下游推送/审计据此工作
+        var records = redis.opsForStream()
+                .range("test:glean:events:reminder_fired", org.springframework.data.domain.Range.unbounded());
+        assertThat(records).isNotNull();
+        assertThat(records.stream().anyMatch(r ->
+                reminderId.toString().equals(String.valueOf(r.getValue().get("reminderId")))
+                        && "DELIVERED".equals(String.valueOf(r.getValue().get("result")))
+                        && "ReminderFired".equals(String.valueOf(r.getValue().get("eventType"))))).isTrue();
+        cleanup();
+    }
+
+    /** 事件里的 result 必须与库里一致：抑制的提醒同样要发（否则忽略率统计不准） */
+    @Test
+    void firedEventCarriesStoredResult() throws Exception {
+        Session s = newSession();
+        UUID taskId = seedTask(s.userId(), "被抑制提醒", OffsetDateTime.now(ZONE).plusDays(3), null);
+        UUID reminderId = UUID.randomUUID();
+        OffsetDateTime past = OffsetDateTime.now().minusMinutes(1);
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, created_at) "
+                        + "VALUES (?, ?, NULL, ?, ?, 'POLL', 'ARMED', now())",
+                reminderId, s.userId(), taskId, past);
+        redis.opsForZSet().add(ReminderService.ZSET_KEY, reminderId.toString(),
+                (double) past.toInstant().toEpochMilli());
+        reminderService.pollDue();
+
+        var records = redis.opsForStream()
+                .range("test:glean:events:reminder_fired", org.springframework.data.domain.Range.unbounded());
+        String storedResult = jdbcTemplate.queryForObject(
+                "SELECT result FROM reminder WHERE id = ?", String.class, reminderId);
+        assertThat(records.stream().anyMatch(r ->
+                reminderId.toString().equals(String.valueOf(r.getValue().get("reminderId")))
+                        && storedResult.equals(String.valueOf(r.getValue().get("result"))))).isTrue();
         cleanup();
     }
 

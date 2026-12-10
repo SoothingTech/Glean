@@ -61,15 +61,26 @@ public class ReminderService {
     private final ConsentFacade consentFacade;
     /** #48：免打扰 / 每日上限 / 去重 */
     private final RemindSuppressProperties suppressProperties;
+    /** ReminderFired 事件（5.4.2）：投递/抑制后通知下游（推送、审计、视图） */
+    private final String firedStreamKey;
+    private final long firedMaxLen;
 
     public ReminderService(ReminderRepository repository,
                            StringRedisTemplate redis,
                            ConsentFacade consentFacade,
-                           RemindSuppressProperties suppressProperties) {
+                           RemindSuppressProperties suppressProperties,
+                           @org.springframework.beans.factory.annotation.Value(
+                                   "${glean.events.reminder-fired-key:glean:events:reminder_fired}")
+                           String firedStreamKey,
+                           @org.springframework.beans.factory.annotation.Value(
+                                   "${glean.events.stream-maxlen:100000}")
+                           long firedMaxLen) {
         this.repository = repository;
         this.redis = redis;
         this.consentFacade = consentFacade;
         this.suppressProperties = suppressProperties;
+        this.firedStreamKey = firedStreamKey;
+        this.firedMaxLen = firedMaxLen;
     }
 
     /**
@@ -169,6 +180,8 @@ public class ReminderService {
                             reminder.getId(), reminder.getTaskId(), suppressReason);
                 }
                 repository.save(reminder);
+                // 事件在保存后发：下游看到的一定是已落库的状态；发送失败只告警
+                publishFired(reminder);
             }
         }
         // 无论是已投递、已取消，还是行已不存在（级联删除），都出队
@@ -177,6 +190,38 @@ public class ReminderService {
         }
         if (known.size() < ids.size()) {
             log.debug("清理孤儿提醒队列成员 {} 个", ids.size() - known.size());
+        }
+    }
+
+    /**
+     * 发布 {@code ReminderFired}（5.4.2）：载荷含渠道与结果，
+     * 下游据此区分「已投递」与「被抑制」——抑制也要留痕，否则统计忽略率就是错的。
+     *
+     * <p>失败只告警：事件是通知侧的事，不能让提醒主流程失败。
+     */
+    private void publishFired(Reminder reminder) {
+        try {
+            java.util.Map<String, String> payload = new java.util.LinkedHashMap<>();
+            payload.put("eventId", UUID.randomUUID().toString());
+            payload.put("eventType", "ReminderFired");
+            payload.put("reminderId", reminder.getId().toString());
+            payload.put("taskId", reminder.getTaskId() == null ? "" : reminder.getTaskId().toString());
+            payload.put("userId", reminder.getUserId().toString());
+            payload.put("channel", reminder.getChannel() == null ? "" : reminder.getChannel());
+            payload.put("result", reminder.getResult() == null ? "" : reminder.getResult());
+            payload.put("firedAt", java.time.OffsetDateTime.now().toString());
+            redis.opsForStream().add(
+                    org.springframework.data.redis.connection.stream.StreamRecords
+                            .mapBacked(payload).withStreamKey(firedStreamKey));
+            if (firedMaxLen > 0) {
+                try {
+                    redis.opsForStream().trim(firedStreamKey, firedMaxLen, true);
+                } catch (RuntimeException trimError) {
+                    log.debug("ReminderFired 流裁剪失败（不影响发送）: {}", trimError.getMessage());
+                }
+            }
+        } catch (RuntimeException e) {
+            log.warn("发布 ReminderFired 失败 reminderId={}: {}", reminder.getId(), e.getMessage());
         }
     }
 
