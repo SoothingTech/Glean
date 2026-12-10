@@ -20,6 +20,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
@@ -86,6 +87,24 @@ class ClientConfigIntegrationTest {
         assertThat(data.path("features").path(flag).asBoolean())
                 .as("feature %s 应与 bean %s 的存在性一致", flag, beanName)
                 .isEqualTo(context.containsBean(beanName));
+    }
+
+    /**
+     * 客户端配置**不查同意级别**：它只含能力开关与上限，不含用户数据。
+     * L0（关闭）用户也要能拿到，否则连"关闭状态"都展示不出来。
+     * 这是刻意的设计选择，用测试锁死，避免以后被"顺手加个门禁"。
+     */
+    @Test
+    void configIsAvailableAtL0() throws Exception {
+        Session s = newSession();
+        mockMvc.perform(put("/api/v1/consent")
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":\"L0\",\"scope\":{},\"clientRequestId\":\"" + UUID.randomUUID() + "\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/config/client")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk());
     }
 
     @Test
