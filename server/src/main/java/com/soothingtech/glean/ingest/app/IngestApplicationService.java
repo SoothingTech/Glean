@@ -778,13 +778,20 @@ public class IngestApplicationService {
         return MessageQueryFacadeImpl.toDto(entity);
     }
 
+    /**
+     * 删除消息片段（级联删附件、释放指纹）。
+     *
+     * <p><b>幂等</b>：DELETE 按 REST 语义应当幂等，重复删除或删别人的片段都返回 204，
+     * 不区分"不存在"与"不是你的"——既符合幂等，也避免拿删除接口做存在性探测。
+     * 调用方不需要处理 404/403。
+     */
     @Transactional
     public void deleteFragment(UUID userId, UUID fragmentId) {
-        MessageFragmentEntity entity = fragmentRepository.findByIdAndUserId(fragmentId, userId)
-                .orElseThrow(() -> new BizException(ErrorCodes.FORBIDDEN, 403, "消息片段不存在或无权访问"));
-        attachmentService.deleteForFragment(userId, fragmentId);
-        deduplicationService.releaseFingerprint(userId, entity.getFingerprint());
-        fragmentRepository.delete(entity);
+        fragmentRepository.findByIdAndUserId(fragmentId, userId).ifPresent(entity -> {
+            attachmentService.deleteForFragment(userId, fragmentId);
+            deduplicationService.releaseFingerprint(userId, entity.getFingerprint());
+            fragmentRepository.delete(entity);
+        });
     }
 
     public AttachmentService.DecryptedAttachment downloadAttachment(UUID userId, UUID fragmentId) {
