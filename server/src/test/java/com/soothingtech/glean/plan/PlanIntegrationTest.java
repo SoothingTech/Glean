@@ -270,7 +270,10 @@ class PlanIntegrationTest {
                         .header("Authorization", "Bearer " + s.accessToken())
                         .header("If-Match", String.valueOf(a.path("version").asInt())))
                 .andReturn();
+        // 409 有多个来源（E5003 版本冲突 / E3003 时段冲突），必须钉住具体错误码
         assertThat(res.getResponse().getStatus()).isEqualTo(409);
+        assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
+                .path("code").asString()).isEqualTo("E3003");
         cleanup();
     }
 
