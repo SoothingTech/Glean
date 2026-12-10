@@ -12,6 +12,7 @@ import com.soothingtech.glean.task.api.dto.TaskListItemView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
 import com.soothingtech.glean.task.api.dto.SyncChangeView;
 import com.soothingtech.glean.task.api.dto.SyncChangesView;
+import com.soothingtech.glean.task.api.dto.TaskRevisionView;
 import com.soothingtech.glean.task.api.dto.TaskSourceView;
 import com.soothingtech.glean.task.domain.Task;
 import com.soothingtech.glean.task.domain.TaskRepository;
@@ -47,15 +48,21 @@ public class TaskQueryService implements TaskQueryFacade {
     /** 增量同步默认/上限条数 */
     private static final int DEFAULT_SYNC_LIMIT = 100;
     private static final int MAX_SYNC_LIMIT = 200;
+    /** 修订历史默认返回条数与上限 */
+    private static final int DEFAULT_REVISION_LIMIT = 20;
+    private static final int MAX_REVISION_LIMIT = 50;
 
     private final TaskRepository taskRepository;
+    private final com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository;
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
 
     public TaskQueryService(TaskRepository taskRepository,
+                            com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository,
                             MessageQueryFacade messageQueryFacade,
                             ConsentFacade consentFacade) {
         this.taskRepository = taskRepository;
+        this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
     }
@@ -220,6 +227,11 @@ public class TaskQueryService implements TaskQueryFacade {
         if (inner instanceof Map<?, ?> spans) {
             spans.forEach((field, node) -> flat.put(String.valueOf(field), node));
         }
+        // #33：置信度明细也要能被解释，否则前端只看到一个数字
+        copyConfidence(stored, flat, "confidenceTotal");
+        copyConfidence(stored, flat, "confidenceParts");
+        copyConfidence(stored, flat, "confidencePartsUsed");
+        copyConfidence(stored, flat, "confidenceExplain");
         if (Boolean.TRUE.equals(stored.get("degraded"))) {
             flat.put("degraded", true);
             Object reason = stored.get("degradedReason");
@@ -245,6 +257,7 @@ public class TaskQueryService implements TaskQueryFacade {
     }
 
     /**
+/**
      * 增量变更集（5.7.3.7 `/sync/changes`）：客户端重连后按游标拉取。
      *
      * <p>游标格式 `<updatedAt ISO>_<id>`，顺序按 (updatedAt DESC, id DESC)；
@@ -314,6 +327,65 @@ public class TaskQueryService implements TaskQueryFacade {
 
     /** 增量同步游标（与列表的 Cursor 区分开） */
     private record SyncCursor(OffsetDateTime updatedAt, UUID id) {
+    }
+
+    /**
+     * 任务修订历史（F09 溯源）：按版本号倒序，最近的变更在前。
+     *
+     * @param limit 1..50，默认 20
+     */
+    @Transactional(readOnly = true)
+    public List<TaskRevisionView> revisions(UUID userId, UUID taskId, Integer limit, Integer beforeVersion) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        taskRepository.findByIdAndUserId(taskId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
+        // 与 /tasks 一致：null 或 <=0 取默认值，超上限封顶
+        int size = limit == null || limit <= 0 ? DEFAULT_REVISION_LIMIT : Math.min(MAX_REVISION_LIMIT, limit);
+        List<com.soothingtech.glean.task.domain.TaskRevision> rows = beforeVersion == null
+                ? revisionRepository.findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, size))
+                : revisionRepository.findByTaskIdAndVersionLessThanOrderByVersionDesc(
+                        taskId, beforeVersion, PageRequest.of(0, size));
+        return rows
+                .stream()
+                .map(revision -> new TaskRevisionView(
+                        revision.getId(),
+                        revision.getTaskId(),
+                        revision.getVersion(),
+                        revision.getAction(),
+                        projectRevisionFields(revision.getBefore()),
+                        projectRevisionFields(revision.getAfter()),
+                        revision.getActor(),
+                        Times.of(revision.getCreatedAt())))
+                .toList();
+    }
+
+    /** 修订快照允许对外暴露的字段（只增不改，按需扩展） */
+    private static final java.util.List<String> REVISION_WHITELIST =
+            java.util.List.of("status", "title", "deadline", "type", "windowStart", "windowEnd");
+
+    /**
+     * 修订快照只透出白名单字段：jsonb 将来可能写入 evidence/原文等敏感内容，
+     * 原样透传会在接口层泄露（评审 P76-1）。
+     */
+    private static Map<String, Object> projectRevisionFields(Map<String, Object> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> projected = new java.util.LinkedHashMap<>();
+        for (String key : REVISION_WHITELIST) {
+            if (raw.containsKey(key)) {
+                projected.put(key, raw.get(key));
+            }
+        }
+        return projected;
+    }
+
+    /** #33：置信度明细也要能被解释，否则前端只看到一个数字 */
+    private static void copyConfidence(Map<String, Object> stored, Map<String, Object> flat, String key) {
+        Object value = stored.get(key);
+        if (value != null) {
+            flat.put(key, value);
+        }
     }
 
     private static TaskSourceView toSource(MessageFragment fragment) {
