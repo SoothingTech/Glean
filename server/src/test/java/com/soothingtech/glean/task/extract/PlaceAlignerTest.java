@@ -39,7 +39,8 @@ class PlaceAlignerTest {
     @BeforeEach
     void setUpUser() {
         // 不再 assumeTrue 跳过：环境缺失必须让测试失败（与 #29 返修 T1 一致）
-        assertThat(com.soothingtech.glean.task.TestDataSourceConfig.resolveUrl()).endsWith("/glean_task_test");
+        assertThat(com.soothingtech.glean.task.TestDataSourceConfig.resolveUrl())
+                .endsWith("/" + com.soothingtech.glean.task.TestDataSourceConfig.TARGET_DATABASE);
         userId = UUID.randomUUID();
         // poi.user_id 有外键，先造一个最小 app_user
         jdbcTemplate.update("INSERT INTO app_user (id, phone, created_at, updated_at) VALUES (?, ?, now(), now())",

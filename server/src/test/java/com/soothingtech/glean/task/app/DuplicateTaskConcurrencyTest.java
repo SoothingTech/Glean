@@ -70,7 +70,7 @@ class DuplicateTaskConcurrencyTest {
 
     @Test
     void concurrentDuplicateDeliveriesCreateExactlyOneTask() throws Exception {
-        assertThat(TestDataSourceConfig.resolveUrl()).endsWith("/glean_task_test");
+        assertThat(TestDataSourceConfig.resolveUrl()).endsWith("/" + TestDataSourceConfig.TARGET_DATABASE);
 
         // 1. 造一个用户并投递一条消息，拿到真实 messageId
         MockMvc mvc = MockMvcBuilders.webAppContextSetup(wac)
