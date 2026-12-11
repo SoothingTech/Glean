@@ -1,6 +1,7 @@
 {
   "SourceType": [
     { "code": "QQ", "db": "QQ", "label": "QQ" },
+    { "code": "QQ_OFFICIAL", "db": "QQ_OFFICIAL", "label": "QQ 官方" },
     { "code": "WECHAT", "db": "WECHAT", "label": "微信" },
     { "code": "MANUAL", "db": "MANUAL", "label": "手动" },
     { "code": "NOTIFY", "db": "NOTIFY", "label": "通知" }

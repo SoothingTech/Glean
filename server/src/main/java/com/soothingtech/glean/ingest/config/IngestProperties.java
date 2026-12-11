@@ -16,6 +16,7 @@ public class IngestProperties {
     private int rateLimitPerMinute = 120;
     private Storage storage = new Storage();
     private Bot bot = new Bot();
+    private QqOfficial qqOfficial = new QqOfficial();
 
     public boolean isPrefilterEnabled() {
         return prefilterEnabled;
@@ -79,6 +80,144 @@ public class IngestProperties {
 
     public void setBot(Bot bot) {
         this.bot = bot;
+    }
+
+    public QqOfficial getQqOfficial() {
+        return qqOfficial;
+    }
+
+    public void setQqOfficial(QqOfficial qqOfficial) {
+        this.qqOfficial = qqOfficial;
+    }
+
+    /**
+     * QQ 官方机器人转发入口配置。
+     *
+     * <p>本项目不直接连 Gateway，事件由 DSH 等桥接进程转发到
+     * {@code POST /api/v1/ingest/bot/qq-official}；回调鉴权复用
+     * {@code glean.ingest.bot.webhook-secret}（请求头 X-Glean-Bot-Secret）。
+     */
+    public static class QqOfficial {
+        /** 是否启用转发入口；关闭时仍会入库，但可在网关/反代层直接拒绝 */
+        private boolean enabled = false;
+
+        /** 是否由本服务主动连 Gateway（方案 B）；关闭时只接受桥接进程转发 */
+        private boolean gatewayEnabled = false;
+
+        /** OpenAPI 根地址；沙箱/私有部署可覆盖 */
+        private String apiBase = "https://api.bot.qq.com";
+
+        /** Gateway 地址；留空使用官方 wss://api.bot.qq.com/websocket */
+        private String gatewayUrl = "";
+
+        /** 事件订阅位；默认 1<<25（单聊 + 群@） */
+        private int intents = 1 << 25;
+
+        /** 开放平台 AppID，仅用于日志排查与 X-Bot-Appid 头校验 */
+        private String appId = "";
+
+        /** 开放平台 AppSecret；本服务不做 Gateway 鉴权，保留字段用于桥接进程读取 */
+        private String appSecret = "";
+
+        /** 单用户部署：事件归属的用户 UUID，优先级高于 bind-phone */
+        private String bindUserId = "";
+
+        /** 单用户部署：事件归属的用户手机号（开发环境 13800000000） */
+        private String bindPhone = "";
+
+        /** 是否校验 X-Bot-Appid 与 appId 一致，防止多机器人串流 */
+        private boolean verifyAppId = false;
+
+        /** 收到消息后自动回复的固定文本；空值表示不回复（被动回复，不占主动消息配额） */
+        private String autoReply = "";
+
+        public String getAutoReply() {
+            return autoReply;
+        }
+
+        public void setAutoReply(String autoReply) {
+            this.autoReply = autoReply;
+        }
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isGatewayEnabled() {
+            return gatewayEnabled;
+        }
+
+        public void setGatewayEnabled(boolean gatewayEnabled) {
+            this.gatewayEnabled = gatewayEnabled;
+        }
+
+        public String getApiBase() {
+            return apiBase;
+        }
+
+        public void setApiBase(String apiBase) {
+            this.apiBase = apiBase;
+        }
+
+        public String getGatewayUrl() {
+            return gatewayUrl;
+        }
+
+        public void setGatewayUrl(String gatewayUrl) {
+            this.gatewayUrl = gatewayUrl;
+        }
+
+        public int getIntents() {
+            return intents;
+        }
+
+        public void setIntents(int intents) {
+            this.intents = intents;
+        }
+
+        public String getAppId() {
+            return appId;
+        }
+
+        public void setAppId(String appId) {
+            this.appId = appId;
+        }
+
+        public String getAppSecret() {
+            return appSecret;
+        }
+
+        public void setAppSecret(String appSecret) {
+            this.appSecret = appSecret;
+        }
+
+        public String getBindUserId() {
+            return bindUserId;
+        }
+
+        public void setBindUserId(String bindUserId) {
+            this.bindUserId = bindUserId;
+        }
+
+        public String getBindPhone() {
+            return bindPhone;
+        }
+
+        public void setBindPhone(String bindPhone) {
+            this.bindPhone = bindPhone;
+        }
+
+        public boolean isVerifyAppId() {
+            return verifyAppId;
+        }
+
+        public void setVerifyAppId(boolean verifyAppId) {
+            this.verifyAppId = verifyAppId;
+        }
     }
 
     public static class Storage {

@@ -43,6 +43,9 @@ public class SecurityConfig {
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/sms-code").permitAll()
+                        // QQ 官方机器人事件由桥接进程（DSH）服务端转发，没有用户 JWT；
+                        // 鉴权改用共享密钥请求头 X-Glean-Bot-Secret（见 IngestController）。
+                        .requestMatchers("/api/v1/ingest/bot/qq-official").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()
                         // /error 只吐错误信息、不含业务数据；容器重派与直连都走这条
                         .requestMatchers("/error").permitAll()

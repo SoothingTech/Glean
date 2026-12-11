@@ -1784,6 +1784,7 @@ onBeforeUnmount(() => {
             <el-option label="全部来源" value="" />
             <el-option label="手动" value="MANUAL" />
             <el-option label="QQ" value="QQ" />
+            <el-option label="QQ 官方" value="QQ_OFFICIAL" />
             <el-option label="微信" value="WECHAT" />
             <el-option label="通知" value="NOTIFY" />
           </el-select>

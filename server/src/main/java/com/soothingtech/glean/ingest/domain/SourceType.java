@@ -14,6 +14,8 @@ import java.util.Locale;
 public enum SourceType {
 
     QQ("QQ", "QQ", "QQ", ConsentLevel.L2),
+    /** QQ 官方机器人：平台 Gateway 事件由桥接进程转发，与 OneBot 的 id 空间不同 */
+    QQ_OFFICIAL("QQ_OFFICIAL", "QQ_OFFICIAL", "QQ 官方", ConsentLevel.L2),
     WECHAT("WECHAT", "WECHAT", "微信", ConsentLevel.L2),
     MANUAL("MANUAL", "MANUAL", "手动", ConsentLevel.L1),
     NOTIFY("NOTIFY", "NOTIFY", "通知", ConsentLevel.L3);
@@ -48,17 +50,17 @@ public enum SourceType {
     }
 
     public boolean isBot() {
-        return this == QQ || this == WECHAT;
+        return this == QQ || this == QQ_OFFICIAL || this == WECHAT;
     }
 
     /**
-     * 是否存在可观测的连接通道（目前只有 QQ 的反向 WebSocket）。
+     * 是否存在可观测的连接通道（QQ 反向 WebSocket 与 QQ 官方网关）。
      *
      * <p>其余来源（微信 iLink、手动投递、通知上报）只有「启用」概念，
      * 收到消息也只代表「最近有活动」，不应把展示状态推成「已连接」。
      */
     public boolean hasConnectionChannel() {
-        return this == QQ;
+        return this == QQ || this == QQ_OFFICIAL;
     }
 
 
