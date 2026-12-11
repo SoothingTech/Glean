@@ -103,3 +103,38 @@ Authorization: Bearer {{access_token}}
 ### 10. 外部 OCR/ASR 服务健康状态（未启动时 available=false）
 GET {{host}}/ingest/external/status
 Authorization: Bearer {{access_token}}
+
+### 11. QQ 官方机器人事件转发（DSH → Glean）
+# 不需要用户令牌：归属用户由 glean.ingest.qq-official.bind-phone 决定，
+# 鉴权用共享密钥头；配置了 verify-app-id 时还要带 X-Bot-Appid。
+POST {{host}}/ingest/bot/qq-official
+X-Glean-Bot-Secret: {{bot_secret}}
+X-Bot-Appid: {{qq_app_id}}
+Content-Type: application/json
+
+{
+  "op": 0,
+  "s": 1,
+  "t": "C2C_MESSAGE_CREATE",
+  "d": {
+    "id": "qqo-msg-001",
+    "content": "明天上午 10 点前到图书馆还书，别忘了",
+    "timestamp": "2026-12-11T15:02:11+08:00",
+    "author": { "id": "openid-001", "user_openid": "openid-001" }
+  }
+}
+
+### 12. QQ 官方机器人群 @ 事件（群消息用 group_openid，与 QQ 群号不同）
+POST {{host}}/ingest/bot/qq-official
+Content-Type: application/json
+
+{
+  "t": "GROUP_AT_MESSAGE_CREATE",
+  "d": {
+    "id": "qqo-msg-002",
+    "content": "<@!123456> 本周五前交宿舍电费 50 元",
+    "timestamp": "2026-12-11T15:03:00+08:00",
+    "group_openid": "group-openid-001",
+    "author": { "id": "member-openid-009", "member_openid": "member-openid-009" }
+  }
+}

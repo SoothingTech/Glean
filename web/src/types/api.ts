@@ -72,7 +72,7 @@ export interface AuditPage {
   nextCursor: string | null
 }
 
-export type SourceType = 'QQ' | 'WECHAT' | 'MANUAL' | 'NOTIFY'
+export type SourceType = 'QQ' | 'QQ_OFFICIAL' | 'WECHAT' | 'MANUAL' | 'NOTIFY'
 
 export interface IngestResult {
   messageId: string | null

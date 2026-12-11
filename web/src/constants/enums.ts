@@ -20,6 +20,12 @@ export const SOURCE_TYPE_META: Record<
     desc: 'OneBot 11 群聊与单聊回调 / 反向 WS',
     requiredLevel: 'L2',
   },
+  QQ_OFFICIAL: {
+    code: 'QQ_OFFICIAL',
+    label: 'QQ 官方',
+    desc: 'QQ 开放平台官方机器人事件（DSH 等桥接进程转发）',
+    requiredLevel: 'L2',
+  },
   WECHAT: {
     code: 'WECHAT',
     label: '微信',

@@ -82,6 +82,25 @@ glean:
       allowed-origins: "*"
       # 启动时清空来源连接标记（单实例语义）；多实例部署应设为 false
       reset-connections-on-startup: true
+    # QQ 官方机器人：本服务不直连 Gateway，事件由 DSH 等桥接进程转发到
+    # POST /api/v1/ingest/bot/qq-official；鉴权复用 bot.webhook-secret
+    qq-official:
+      enabled: ${GLEAN_QQ_OFFICIAL_ENABLED:false}
+      # 方案 B：本服务主动连 Gateway（同一 shard 只能有一个消费者，DSH 需先停掉 QQ 通道）
+      gateway-enabled: ${GLEAN_QQ_GATEWAY_ENABLED:false}
+      api-base: ${GLEAN_QQ_API_BASE:https://api.bot.qq.com}
+      gateway-url: ${GLEAN_QQ_GATEWAY_URL:}
+      # 1<<25 = 33554432：C2C_MESSAGE_CREATE + GROUP_AT_MESSAGE_CREATE
+      intents: ${GLEAN_QQ_INTENTS:33554432}
+      app-id: ${GLEAN_QQ_APP_ID:}
+      app-secret: ${GLEAN_QQ_APP_SECRET:}
+      # 单用户部署：事件归属用户，二选一，bind-user-id 优先
+      bind-user-id: ${GLEAN_QQ_BIND_USER_ID:}
+      bind-phone: ${GLEAN_QQ_BIND_PHONE:}
+      # 多个机器人共用同一入口时，校验 X-Bot-Appid 与 app-id 一致
+      verify-app-id: ${GLEAN_QQ_VERIFY_APP_ID:false}
+      # 收到消息后自动回复的固定文本（留空=不回复）；被动回复，不占主动消息配额
+      auto-reply: ${GLEAN_QQ_AUTO_REPLY:}
   task:
     extract:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6

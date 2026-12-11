@@ -221,7 +221,7 @@ public class IngestPipelineService {
     }
 
     private String checkScopeWhitelist(UUID userId, SourceType sourceId, IngestCommand command) {
-        if (sourceId != SourceType.QQ && sourceId != SourceType.NOTIFY) {
+        if (sourceId != SourceType.QQ && sourceId != SourceType.QQ_OFFICIAL && sourceId != SourceType.NOTIFY) {
             return null;
         }
         ConsentFacade.ConsentSnapshot snapshot = consentFacade.snapshot(userId);
@@ -233,6 +233,15 @@ public class IngestPipelineService {
             Set<String> groups = asStringSet(scope.get("qqGroups"));
             String groupId = attr(command.attributes(), "groupId");
             if (!groups.isEmpty() && groupId != null && !groupId.isBlank() && !groups.contains(groupId)) {
+                return "GROUP_NOT_IN_WHITELIST";
+            }
+        }
+        if (sourceId == SourceType.QQ_OFFICIAL) {
+            // 官方群用的是 group_openid，与 OneBot 的 QQ 群号不是同一 id 空间，单独放一个 scope 键
+            Set<String> groups = asStringSet(scope.get("qqOfficialGroups"));
+            String groupOpenid = attr(command.attributes(), "groupOpenid");
+            if (!groups.isEmpty() && groupOpenid != null && !groupOpenid.isBlank()
+                    && !groups.contains(groupOpenid)) {
                 return "GROUP_NOT_IN_WHITELIST";
             }
         }

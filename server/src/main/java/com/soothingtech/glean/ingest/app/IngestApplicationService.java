@@ -2,6 +2,7 @@ package com.soothingtech.glean.ingest.app;
 
 import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
+import com.soothingtech.glean.account.facade.UserFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
 import com.soothingtech.glean.common.Times;
@@ -16,6 +17,7 @@ import com.soothingtech.glean.ingest.api.dto.NotificationBatchRequest;
 import com.soothingtech.glean.ingest.api.dto.NotificationItemRequest;
 import com.soothingtech.glean.ingest.api.dto.OcrOverrideItem;
 import com.soothingtech.glean.ingest.api.dto.QqOneBotEventRequest;
+import com.soothingtech.glean.ingest.api.dto.QqOfficialEventRequest;
 import com.soothingtech.glean.ingest.api.dto.RetryItemView;
 import com.soothingtech.glean.ingest.api.dto.SourceStatusView;
 import com.soothingtech.glean.ingest.api.dto.WeChatILinkEventRequest;
@@ -86,6 +88,7 @@ public class IngestApplicationService {
     private final IngestIdempotencyService idempotency;
     private final IngestRateLimiter rateLimiter;
     private final ConsentFacade consentFacade;
+    private final UserFacade userFacade;
     private final AttachmentService attachmentService;
     private final MessageFragmentRepository fragmentRepository;
     private final IngestSourceStateRepository sourceStateRepository;
@@ -105,6 +108,7 @@ public class IngestApplicationService {
                                     IngestIdempotencyService idempotency,
                                     IngestRateLimiter rateLimiter,
                                     ConsentFacade consentFacade,
+                                    UserFacade userFacade,
                                     AttachmentService attachmentService,
                                     MessageFragmentRepository fragmentRepository,
                                     IngestSourceStateRepository sourceStateRepository,
@@ -123,6 +127,7 @@ public class IngestApplicationService {
         this.idempotency = idempotency;
         this.rateLimiter = rateLimiter;
         this.consentFacade = consentFacade;
+        this.userFacade = userFacade;
         this.attachmentService = attachmentService;
         this.fragmentRepository = fragmentRepository;
         this.sourceStateRepository = sourceStateRepository;
@@ -532,6 +537,76 @@ public class IngestApplicationService {
         }
     }
 
+    /**
+     * QQ 官方机器人事件转发入口（DSH 等桥接进程 → 本服务）。
+     *
+     * <p>桥接进程把 Gateway/Webhook 收到的事件原样转发，这里只处理消息事件；
+     * 好友增删、机器人进群等非消息事件返回 {@code null}，由调用方回 200 忽略。
+     */
+    public IngestResult submitQqOfficial(UUID userId, QqOfficialEventRequest request) {
+        if (request == null || !request.isMessageEvent()) {
+            return null;
+        }
+        rateLimiter.check(userId);
+
+        String extMsgId = request.resolvedMessageId();
+        String conversationId = request.resolvedConversationId();
+        String sender = request.resolvedSenderId();
+        String text = request.resolvedText();
+        OffsetDateTime capturedAt = request.resolvedCapturedAt();
+
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("channel", "QQ_OFFICIAL");
+        attrs.put("eventType", request.t());
+        String groupOpenid = request.resolvedGroupOpenid();
+        if (groupOpenid != null && !groupOpenid.isBlank()) {
+            attrs.put("groupOpenid", groupOpenid);
+        }
+
+        RawPayload payload = new RawPayload(
+                SourceType.QQ_OFFICIAL,
+                userId,
+                "QQ_OFFICIAL",
+                extMsgId,
+                conversationId,
+                sender,
+                text,
+                null,
+                capturedAt,
+                attrs);
+        try {
+            IngestedMessage parsed = adapterRegistry.require(SourceType.QQ_OFFICIAL).parse(payload);
+            return pipeline.execute(new IngestPipelineService.IngestCommand(parsed, extMsgId, attrs));
+        } catch (BizException ex) {
+            if (ErrorCodes.BOT_ADAPTER_UNAVAILABLE.equals(ex.getCode())) {
+                retryScheduler.enqueueFailure(userId, SourceType.QQ_OFFICIAL, payload, ex.getCode(), ex.getMessage());
+            }
+            throw ex;
+        }
+    }
+
+    /** 解析转发事件归属的用户：bind-user-id 优先，其次 bind-phone */
+    public UUID resolveQqOfficialUserId() {
+        com.soothingtech.glean.ingest.config.IngestProperties.QqOfficial cfg = properties.getQqOfficial();
+        String rawId = cfg.getBindUserId();
+        if (rawId != null && !rawId.isBlank()) {
+            try {
+                return UUID.fromString(rawId.trim());
+            } catch (IllegalArgumentException e) {
+                throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200,
+                        "glean.ingest.qq-official.bind-user-id 不是合法 UUID");
+            }
+        }
+        String phone = cfg.getBindPhone();
+        if (phone != null && !phone.isBlank()) {
+            return userFacade.findUserIdByPhone(phone)
+                    .orElseThrow(() -> new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200,
+                            "QQ 官方转发绑定的手机号不存在：" + phone.trim()));
+        }
+        throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200,
+                "QQ 官方转发未绑定用户：请配置 glean.ingest.qq-official.bind-phone");
+    }
+
     public IngestResult submitWeChatILink(UUID userId, WeChatILinkEventRequest request) {
         rateLimiter.check(userId);
         String extMsgId = request.resolvedMsgId();
@@ -892,6 +967,7 @@ public class IngestApplicationService {
         return switch (type) {
             case MANUAL -> "手动投递已就绪";
             case QQ -> "OneBot 适配器已就绪";
+            case QQ_OFFICIAL -> "QQ 官方转发入口已就绪（等待桥接进程推送）";
             case WECHAT -> "微信 iLink 适配器已就绪";
             case NOTIFY -> "通知上报已就绪";
         };

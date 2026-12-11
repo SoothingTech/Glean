@@ -17,6 +17,7 @@ import com.soothingtech.glean.ingest.api.dto.ManualIngestResult;
 import com.soothingtech.glean.ingest.api.dto.NotificationBatchRequest;
 import com.soothingtech.glean.ingest.api.dto.PrefilterPreviewRequest;
 import com.soothingtech.glean.ingest.api.dto.QqOneBotEventRequest;
+import com.soothingtech.glean.ingest.api.dto.QqOfficialEventRequest;
 import com.soothingtech.glean.ingest.api.dto.RetryItemView;
 import com.soothingtech.glean.ingest.api.dto.SourceStatusView;
 import com.soothingtech.glean.ingest.api.dto.UpdateSourceStatusRequest;
@@ -187,6 +188,32 @@ public class IngestController {
             @RequestBody QqOneBotEventRequest request) {
         verifyBotSecret(botSecret);
         return ApiResponse.ok(service.submitQqOneBot(principal.userId(), request));
+    }
+
+    /**
+     * QQ 官方机器人事件转发入口（DSH 等桥接进程推送；需 L2 授权）。
+     *
+     * <p>与 /bot/qq 不同，这里没有用户 JWT：归属用户由服务端配置
+     * {@code glean.ingest.qq-official.bind-phone / bind-user-id} 决定，
+     * 请求鉴权用共享密钥请求头 X-Glean-Bot-Secret。
+     */
+    @PostMapping("/bot/qq-official")
+    public ApiResponse<IngestResult> qqOfficial(
+            @RequestHeader(value = BOT_SECRET_HEADER, required = false) String botSecret,
+            @RequestHeader(value = "X-Bot-Appid", required = false) String botAppId,
+            @RequestBody QqOfficialEventRequest request) {
+        verifyBotSecret(botSecret);
+        if (!properties.getQqOfficial().isEnabled()) {
+            throw new BizException(ErrorCodes.BOT_ADAPTER_UNAVAILABLE, 200, "QQ 官方转发入口未启用");
+        }
+        if (properties.getQqOfficial().isVerifyAppId()) {
+            String expected = properties.getQqOfficial().getAppId();
+            if (expected != null && !expected.isBlank()
+                    && !expected.trim().equals(botAppId == null ? null : botAppId.trim())) {
+                throw new BizException(ErrorCodes.FORBIDDEN, 403, "机器人 AppID 不匹配");
+            }
+        }
+        return ApiResponse.ok(service.submitQqOfficial(service.resolveQqOfficialUserId(), request));
     }
 
     /** 微信 iLink / ClawBot 回调入口（需 L2 授权） */
