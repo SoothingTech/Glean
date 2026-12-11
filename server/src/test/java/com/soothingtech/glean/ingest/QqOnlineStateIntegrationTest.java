@@ -6,6 +6,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
@@ -30,6 +31,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * UNAUTHORIZED / DISABLED / CONNECTED / READY，门禁只看 enabled。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 @org.springframework.test.context.TestPropertySource(
         properties = "glean.ingest.bot.reset-connections-on-startup=false")
 class QqOnlineStateIntegrationTest {

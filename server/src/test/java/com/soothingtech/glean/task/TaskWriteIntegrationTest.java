@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
@@ -31,6 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 任务写路径（#34）：确认/完成/取消/编辑/撤销、乐观锁与非法迁移。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 @org.springframework.test.context.TestPropertySource(properties =
         "glean.events.task-closed-key=test:glean:events:task_closed:write")
 class TaskWriteIntegrationTest {

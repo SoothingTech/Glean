@@ -62,8 +62,7 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 ## Testing quirks
 
 - No H2 and no Testcontainers. Tests use the real Postgres/Redis from `infra/docker-compose.yml` and run Flyway; start Docker first or context loading fails.
-- **Two profiles, and the split matters.** Tests with `@ActiveProfiles("test")` get a **disposable database per JVM**: `TestDataSourceConfig` creates `glean_task_test_<random>` on first use and drops it on exit (`#74`); an explicit `-Dglean.test.datasource.url` or `GLEAN_TEST_DB_URL` still wins, and `GLEAN_TEST_DB_NAME` / `GLEAN_TEST_DB_DROP_ON_EXIT` tune the rest. Those tests use Redis db 15. Creating the database needs the `glean` role to have **CREATEDB** — the compose `POSTGRES_USER` is a superuser, a plain role on a native cluster is not.
-- Tests **without** the `test` profile (e.g. `ServerApplicationTests`, `IngestIntegrationTest`, `InboxViewIntegrationTest`) fall back to the default profile and therefore to the **dev database `glean`**. 13 classes use the test profile, 15 do not (see #85). When adding a `@SpringBootTest`, copy the annotation block from `TaskSkeletonIntegrationTest`.
+- All `@SpringBootTest` classes must use `@ActiveProfiles("test")` (`#85`). They get a **disposable database per JVM**: `TestDataSourceConfig` creates `glean_task_test_<random>` on first use and drops it on exit (`#74`); an explicit `-Dglean.test.datasource.url` or `GLEAN_TEST_DB_URL` still wins, and `GLEAN_TEST_DB_NAME` / `GLEAN_TEST_DB_DROP_ON_EXIT` tune the rest. Those tests use Redis db 15. Creating the database needs the `glean` role to have **CREATEDB** — the compose `POSTGRES_USER` is a superuser, a plain role on a native cluster is not. When adding a `@SpringBootTest`, include `@ActiveProfiles("test")` (copy the annotation block from `TaskSkeletonIntegrationTest`).
 - `IngestOcrIntegrationTest` also calls the real `external` service at `http://127.0.0.1:8001` and skips itself via `Assumptions` when the port is closed. Pure unit tests (`RulePrefilterTest`, `TextNormalizerTest`, `TimeExpressionParserTest` without context, `TaskStatusTest`, `ArchitectureTest`) need no infrastructure.
 - Integration tests are not isolated or rolled back; existing tests namespace data with random phone numbers. Do not assume a clean database.
 
@@ -71,12 +70,12 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 
 下面几条都是实测踩出来的，能省下新人半天：
 
-- **全量基线不稳定，合并前必须自己看一眼**：`cd server && .\mvnw.cmd clean test` 当前是 **230 例**，
-  在本机干净库上仍有 81 个 error（#85）。两类原因：① 上面说的 15 个默认 profile 测试直连开发库；
-  ② 迁移被 rebase 重写后校验和失配 —— 拿旧库跑会报 `Migration checksum mismatch`，需要
-  `flyway repair` 或重建库。历史上那次大面积 `Failed to load ApplicationContext` 的另一个根因是
-  PostgreSQL `53300 too many clients`（`@SpringBootTest` 上下文各自带连接池），已用
-  `spring.test.context.cache.maxSize=4` + 收紧测试期 Hikari 修掉（#75）——**但那只解决了一半**。
+- **一次跑全量现在是稳的**：`cd server && .\mvnw.cmd clean test`（约 2–3 分钟，230 例）。
+  曾经大面积 `Failed to load ApplicationContext` 的根因是 PostgreSQL `53300 too many clients`
+  （`@SpringBootTest` 上下文各自带连接池），已通过 `spring.test.context.cache.maxSize=4` +
+  测试期 Hikari 连接数收紧修掉（#75）。
+- **所有 `@SpringBootTest` 都必须挂 `@ActiveProfiles("test")`**（#85）：它们会拿到一次性库，
+  不再读写开发库 `glean`。新增集成测试时不要漏这行。
 - **配置改动必须跑一次解析/启动校验**：`application.yml` 曾因合并时 `task:` 少两个空格而整份
   无法解析，应用起不来、151 个测试 error（#84）。仓库没有 CI，这类错误只能靠本地冒烟拦住。
 - **后台事件消费者在测试里默认关闭**（`glean.task.consumer-enabled=false`）。
@@ -88,8 +87,9 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 另外两条操作纪律：
 
 - 测试库：test profile 每次 JVM 自动创建 `glean_task_test_<随机>`，退出时自动删除（`#74`）。
-  需要保留现场排查时设 `GLEAN_TEST_DB_DROP_ON_EXIT=false`；默认 profile 的集成测试仍走 `SPRING_DATASOURCE_URL`（如 `glean_e2e`）。
-  重跑前 reset 库并执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，可显著减少偶发失败。
+  需要保留现场排查时设 `GLEAN_TEST_DB_DROP_ON_EXIT=false`。
+  开发库若遇到 `Migration checksum mismatch for version 6`（V6 曾在 rebase 中改写），用 `scripts/reset-dev-db.ps1` 重建；
+  重跑前也可执行 `docker exec glean-redis redis-cli -n 15 FLUSHDB`，减少偶发失败。
 - **不要用「只在未合入分支上存在」的锚点做字符串替换**：本仓库已两次出现替换静默失效
   （路由挂载、Controller 端点各一次）。替换后必须校验锚点存在，并用构建产物/接口实调验证。
 

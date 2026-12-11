@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.data.redis.connection.stream.StreamRecords;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
@@ -36,6 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * TaskClosed 订阅（5.4.2）：任务完成后立刻释放时段并注销提醒，而不是等下次重排。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 class TaskClosedConsumerIntegrationTest {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");

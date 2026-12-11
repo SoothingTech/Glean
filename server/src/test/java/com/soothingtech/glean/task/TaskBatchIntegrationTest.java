@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
@@ -33,6 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 逐条独立事务、部分成功，带 Idempotency-Key 时回放首次响应。
  */
 @SpringBootTest
+@ActiveProfiles("test")
 @TestPropertySource(properties = "glean.events.task-closed-key=test:glean:events:task_closed:batch")
 class TaskBatchIntegrationTest {
 
