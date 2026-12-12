@@ -57,4 +57,13 @@ public class ReminderController {
                                          @RequestParam(value = "result", required = false) String result) {
         return ApiResponse.ok(service.ack(principal.userId(), id, result));
     }
+
+    /** 全部已读：一键确认当前用户所有已送达待确认提醒 */
+    @PostMapping("/ack-all")
+    public ApiResponse<java.util.Map<String, Integer>> ackAll(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestParam(value = "since", required = false) String since) {
+        int count = service.ackAllPending(principal.userId(), since);
+        return ApiResponse.ok(java.util.Map.of("ackedCount", count));
+    }
 }

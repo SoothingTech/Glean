@@ -42,7 +42,8 @@
     { "code": "SCHEDULED", "db": "SCHEDULED", "label": "排程" },
     { "code": "DONE", "db": "DONE", "label": "完成" },
     { "code": "CANCELLED", "db": "CANCELLED", "label": "取消" },
-    { "code": "UNDONE", "db": "UNDONE", "label": "撤销" }
+    { "code": "UNDONE", "db": "UNDONE", "label": "撤销" },
+    { "code": "REOPENED", "db": "REOPENED", "label": "撤回/恢复" }
   ],
   "PlanSolver": [
     { "code": "GREEDY", "db": "GREEDY", "label": "贪心" },

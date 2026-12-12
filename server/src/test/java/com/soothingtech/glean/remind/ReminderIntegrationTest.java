@@ -375,6 +375,10 @@ class ReminderIntegrationTest {
                         .header("Authorization", "Bearer " + s.accessToken()))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("E5005"));
+        mockMvc.perform(post("/api/v1/reminders/ack-all")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("E5005"));
         mockMvc.perform(post("/api/v1/reminders/" + UUID.randomUUID() + "/snooze")
                         .header("Authorization", "Bearer " + s.accessToken())
                         .param("snoozeUntil", OffsetDateTime.now().plusHours(1).toString()))
@@ -412,6 +416,69 @@ class ReminderIntegrationTest {
         // 原提醒不受影响
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT state FROM reminder WHERE id = ?", String.class, reminderId)).isEqualTo("ARMED");
+        cleanup();
+    }
+
+    /** 日程重构 P3：pending 返回关联日程标题/分类/排程时间/地点与原文摘要，且 ack-all 仅清理本人待确认提醒 */
+    @Test
+    void pendingReturnsTaskContextAndAckAllClearsCurrentUserOnly() throws Exception {
+        Session alice = newSession();
+        Session bob = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS).plusHours(10);
+        UUID aliceTask = seedTask(alice.userId(), "北门取快递", day, day.plusHours(1));
+        jdbcTemplate.update("UPDATE task SET place_text = '菜鸟驿站2号柜' WHERE id = ?", aliceTask);
+        jdbcTemplate.update(
+                "UPDATE message_fragment SET text = '您的快递已到菜鸟驿站，取件码 4-2-108，请尽快领取' "
+                        + "WHERE id = (SELECT source_message_id FROM task WHERE id = ?)",
+                aliceTask);
+        JsonNode alicePlans = replan(alice);
+        UUID alicePlanId = UUID.fromString(alicePlans.get(0).path("id").asString());
+
+        UUID r1 = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO reminder (id, user_id, plan_id, task_id, trigger_at, channel, state, result, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, 'POLL', 'SENT', 'DELIVERED', now())",
+                r1, alice.userId(), alicePlanId, aliceTask, OffsetDateTime.now().minusMinutes(3));
+        UUID r2 = seedReminder(alice.userId(), aliceTask, OffsetDateTime.now().minusMinutes(1), "SENT", "DELIVERED");
+
+        UUID bobTask = seedTask(bob.userId(), "Bob的任务", day, day.plusHours(1));
+        seedReminder(bob.userId(), bobTask, OffsetDateTime.now().minusMinutes(2), "SENT", "DELIVERED");
+
+        MvcResult pendingRes = mockMvc.perform(get("/api/v1/reminders/pending")
+                        .header("Authorization", "Bearer " + alice.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode pendingData = objectMapper.readTree(pendingRes.getResponse().getContentAsString()).path("data");
+        assertThat(pendingData.size()).isEqualTo(2);
+        JsonNode first = pendingData.get(0);
+        assertThat(first.path("taskTitle").asString()).isEqualTo("北门取快递");
+        assertThat(first.path("taskType").asString()).isEqualTo("PICKUP");
+        assertThat(first.path("taskTypeLabel").asString()).isEqualTo("取件");
+        assertThat(first.path("place").asString()).isEqualTo("菜鸟驿站2号柜");
+        assertThat(first.path("sourceSnippet").asString()).contains("4-2-108");
+        assertThat(first.path("planStart").asString()).isNotBlank();
+        assertThat(first.path("planEnd").asString()).isNotBlank();
+
+        // 批量全部已读
+        MvcResult ackAllRes = mockMvc.perform(post("/api/v1/reminders/ack-all")
+                        .header("Authorization", "Bearer " + alice.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(ackAllRes.getResponse().getContentAsString())
+                .path("data").path("ackedCount").asInt()).isEqualTo(2);
+
+        // Alice 已清空，Bob 未受影响
+        MvcResult aliceAfter = mockMvc.perform(get("/api/v1/reminders/pending")
+                        .header("Authorization", "Bearer " + alice.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(aliceAfter.getResponse().getContentAsString()).path("data").size()).isZero();
+
+        MvcResult bobAfter = mockMvc.perform(get("/api/v1/reminders/pending")
+                        .header("Authorization", "Bearer " + bob.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(bobAfter.getResponse().getContentAsString()).path("data").size()).isEqualTo(1);
         cleanup();
     }
 

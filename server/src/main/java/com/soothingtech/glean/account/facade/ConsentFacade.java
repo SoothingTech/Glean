@@ -1,5 +1,6 @@
 package com.soothingtech.glean.account.facade;
 
+import com.soothingtech.glean.account.domain.AutoScheduleMode;
 import com.soothingtech.glean.account.domain.ConsentLevel;
 
 import java.time.OffsetDateTime;
@@ -19,6 +20,12 @@ public interface ConsentFacade {
 
     /** 只读快照：供业务模块在冷启动或缓存未命中时读取当前授权级别与白名单范围 */
     ConsentSnapshot snapshot(UUID userId);
+
+    /** 当前用户的自动入程档位（缺失默认 BALANCED） */
+    default AutoScheduleMode autoScheduleMode(UUID userId) {
+        ConsentSnapshot snap = snapshot(userId);
+        return snap == null ? AutoScheduleMode.DEFAULT : AutoScheduleMode.fromScope(snap.scope());
+    }
 
     record ConsentSnapshot(ConsentLevel level, Map<String, Object> scope, OffsetDateTime updatedAt) {
     }

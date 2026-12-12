@@ -119,9 +119,10 @@ public class TaskClosedConsumer {
             log.warn("TaskClosed 载荷缺少 taskId/userId，跳过 recordId={}", record.getId());
             return false;
         }
-        // 状态复核：事件可能晚到（任务已撤销回 CONFIRMED 并重新排程），此时不能删新方案
+        // 状态复核：事件可能晚到（任务已重新确认/排程），此时不能删新方案；
+        // 若任务已终态或已撤回至收件箱（非 CONFIRMED/SCHEDULED），则释放时段并取消提醒。
         Optional<TaskView> task = taskQueryFacade.byId(userId.get(), taskId.get());
-        if (task.isPresent() && !isTerminal(task.get().status())) {
+        if (task.isPresent() && isActiveScheduled(task.get().status())) {
             log.info("TaskClosed 晚到：任务当前状态 {}，跳过清理 taskId={}",
                     task.get().status(), taskId.get());
             return true;
@@ -134,8 +135,8 @@ public class TaskClosedConsumer {
         return true;
     }
 
-    private static boolean isTerminal(String status) {
-        return "DONE".equals(status) || "CANCELLED".equals(status) || "EXPIRED".equals(status);
+    private static boolean isActiveScheduled(String status) {
+        return "CONFIRMED".equals(status) || "SCHEDULED".equals(status);
     }
 
     /** @return true 表示首次处理（可以继续）；false 表示重复事件 */

@@ -371,6 +371,7 @@ class PlanIntegrationTest {
                 .andExpect(status().isOk());
 
         expectConsentDenied(post("/api/v1/plans/replan"), s);
+        expectConsentDenied(post("/api/v1/plans/" + UUID.randomUUID() + "/replan"), s);
         expectConsentDenied(get("/api/v1/plans")
                 .param("from", OffsetDateTime.now(ZONE).toString())
                 .param("to", OffsetDateTime.now(ZONE).plusDays(1).toString()), s);
@@ -398,6 +399,104 @@ class PlanIntegrationTest {
                 .andReturn();
         assertThat(objectMapper.readTree(res.getResponse().getContentAsString())
                 .path("code").asString()).isEqualTo("E3002");
+        cleanup();
+    }
+
+    /** 日程重构 P1：range 返回任务分类/状态摘要，并即时过滤非活跃任务（消除 TaskClosed 5s 异步幽灵） */
+    @Test
+    void rangeReturnsEnrichedFieldsAndHidesClosedOrReopenedTasks() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS);
+        UUID activeTask = seedTask(s.userId(), "保留任务", day.plusHours(9), day.plusHours(10), "CONFIRMED");
+        UUID closedTask = seedTask(s.userId(), "已完成任务", day.plusHours(11), day.plusHours(12), "CONFIRMED");
+        jdbcTemplate.update("UPDATE task SET place_text = '北门菜鸟驿站' WHERE id = ?", activeTask);
+
+        replan(s);
+        // 模拟任务已被标为 DONE，但 TaskClosedConsumer 尚未异步删掉 plan 行
+        jdbcTemplate.update("UPDATE task SET status = 'DONE' WHERE id = ?", closedTask);
+
+        MvcResult res = mockMvc.perform(get("/api/v1/plans")
+                        .param("from", day.toString())
+                        .param("to", day.plusDays(1).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        assertThat(data.size()).isEqualTo(1);
+        JsonNode item = data.get(0);
+        assertThat(item.path("title").asString()).isEqualTo("保留任务");
+        assertThat(item.path("taskType").asString()).isEqualTo("PICKUP");
+        assertThat(item.path("taskTypeLabel").asString()).isEqualTo("取件");
+        assertThat(item.path("place").asString()).isEqualTo("北门菜鸟驿站");
+        assertThat(item.path("taskStatus").asString()).isEqualTo("SCHEDULED");
+        cleanup();
+    }
+
+    /** 日程重构 P1：单条重排仅调整目标任务到下一个空闲时段，不扰动其他日程 */
+    @Test
+    void singleReplanMovesOnlyTargetTaskWithoutDisturbingOthers() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS);
+        seedTask(s.userId(), "任务A", day.plusHours(9), day.plusHours(12), "CONFIRMED");
+        seedTask(s.userId(), "任务B", day.plusHours(14), day.plusHours(16), "CONFIRMED");
+
+        List<JsonNode> plans = replan(s);
+        assertThat(plans).hasSize(2);
+        JsonNode planA = plans.get(0);
+        JsonNode planB = plans.get(1);
+
+        MvcResult res = mockMvc.perform(post("/api/v1/plans/" + planA.path("id").asString() + "/replan")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode movedA = objectMapper.readTree(res.getResponse().getContentAsString()).path("data");
+        assertThat(movedA.path("version").asInt()).isEqualTo(planA.path("version").asInt() + 1);
+        assertThat(OffsetDateTime.parse(movedA.path("start").asString()))
+                .isAfter(OffsetDateTime.parse(planA.path("start").asString()));
+
+        // 任务 B 的方案 ID 与时间完全不受影响
+        String currentBId = jdbcTemplate.queryForObject(
+                "SELECT id::text FROM plan WHERE task_id = ?::uuid AND superseded_by IS NULL",
+                String.class, planB.path("taskId").asString());
+        assertThat(currentBId).isEqualTo(planB.path("id").asString());
+        cleanup();
+    }
+
+    /** 日程重构 P2：手动改期放宽至 06:00–23:30，超出边界仍拒绝 */
+    @Test
+    void manualMoveAllowsExtendedHoursAndRejectsOutOfWindow() throws Exception {
+        Session s = newSession();
+        OffsetDateTime day = OffsetDateTime.now(ZONE).plusDays(1).truncatedTo(ChronoUnit.DAYS);
+        seedTask(s.userId(), "早晚改期", day.plusHours(10), day.plusHours(12), "CONFIRMED");
+        JsonNode plan = replan(s).get(0);
+
+        // 07:30 允许
+        MvcResult early = mockMvc.perform(post("/api/v1/plans/" + plan.path("id").asString() + "/move")
+                        .param("start", day.plusHours(7).plusMinutes(30).toString())
+                        .param("end", day.plusHours(8).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(plan.path("version").asInt())))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode moved = objectMapper.readTree(early.getResponse().getContentAsString()).path("data");
+
+        // 22:30–23:30 允许
+        MvcResult late = mockMvc.perform(post("/api/v1/plans/" + moved.path("id").asString() + "/move")
+                        .param("start", day.plusHours(22).plusMinutes(30).toString())
+                        .param("end", day.plusHours(23).plusMinutes(30).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(moved.path("version").asInt())))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode movedLate = objectMapper.readTree(late.getResponse().getContentAsString()).path("data");
+
+        // 05:30 超出 06:00 下限 → 400
+        mockMvc.perform(post("/api/v1/plans/" + movedLate.path("id").asString() + "/move")
+                        .param("start", day.plusHours(5).plusMinutes(30).toString())
+                        .param("end", day.plusHours(6).toString())
+                        .header("Authorization", "Bearer " + s.accessToken())
+                        .header("If-Match", String.valueOf(movedLate.path("version").asInt())))
+                .andExpect(status().isBadRequest());
         cleanup();
     }
 

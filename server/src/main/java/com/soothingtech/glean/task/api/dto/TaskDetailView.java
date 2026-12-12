@@ -31,6 +31,9 @@ public record TaskDetailView(
         String degradedReason,
         int version,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        String placeText,
+        String senderLabel,
+        String note
 ) {
 }

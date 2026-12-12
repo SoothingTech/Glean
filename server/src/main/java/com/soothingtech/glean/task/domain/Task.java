@@ -75,6 +75,18 @@ public class Task {
     @Column(name = "degraded_reason", length = 32)
     private String degradedReason;
 
+    /** 用户手动补充的发件人身份（V13，如「软工2班班长」「助教」） */
+    @Column(name = "sender_label", length = 64)
+    private String senderLabel;
+
+    /** 用户手动补充的地点自由文本（V13，如教室号或线上会议链接） */
+    @Column(name = "place_text", length = 120)
+    private String placeText;
+
+    /** 备注信息（V13） */
+    @Column(name = "note", length = 500)
+    private String note;
+
     /** 乐观锁版本号（5.7.3.4：PATCH 携带 If-Match，冲突 E5003） */
     @Version
     @Column(name = "version", nullable = false)
@@ -245,6 +257,33 @@ public class Task {
 
     public void setDegradedReason(String degradedReason) {
         this.degradedReason = degradedReason;
+    }
+
+    public String getSenderLabel() {
+        return senderLabel;
+    }
+
+    public void setSenderLabel(String senderLabel) {
+        this.senderLabel = senderLabel;
+        touch();
+    }
+
+    public String getPlaceText() {
+        return placeText;
+    }
+
+    public void setPlaceText(String placeText) {
+        this.placeText = placeText;
+        touch();
+    }
+
+    public String getNote() {
+        return note;
+    }
+
+    public void setNote(String note) {
+        this.note = note;
+        touch();
     }
 
     public int getVersion() {

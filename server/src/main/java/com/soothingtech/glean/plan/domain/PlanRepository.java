@@ -20,6 +20,8 @@ public interface PlanRepository extends JpaRepository<Plan, UUID> {
 
     Optional<Plan> findByTaskIdAndSupersededByIsNull(UUID taskId);
 
+    List<Plan> findByUserIdAndTaskIdInAndSupersededByIsNull(UUID userId, java.util.Collection<UUID> taskIds);
+
     Optional<Plan> findByIdAndUserIdAndSupersededByIsNull(UUID id, UUID userId);
 
     /**

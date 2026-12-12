@@ -25,6 +25,7 @@ public class TaskRevision {
     public static final String ACTION_DONE = TaskRevisionAction.DONE.code();
     public static final String ACTION_CANCELLED = TaskRevisionAction.CANCELLED.code();
     public static final String ACTION_UNDONE = TaskRevisionAction.UNDONE.code();
+    public static final String ACTION_REOPENED = TaskRevisionAction.REOPENED.code();
 
     @Id
     @Column(name = "id", nullable = false)

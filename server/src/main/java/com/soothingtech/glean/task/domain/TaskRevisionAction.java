@@ -16,7 +16,8 @@ public enum TaskRevisionAction {
     SCHEDULED("SCHEDULED", "排程"),
     DONE("DONE", "完成"),
     CANCELLED("CANCELLED", "取消"),
-    UNDONE("UNDONE", "撤销");
+    UNDONE("UNDONE", "撤销"),
+    REOPENED("REOPENED", "撤回/恢复");
 
     private final String code;
     private final String label;

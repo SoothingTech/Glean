@@ -7,11 +7,16 @@ import { notifyError } from '@/api/http'
 import { useFilteredAudit } from '@/composables/useFilteredAudit'
 import { CONSENT_LEVEL_LABELS } from '@/constants/enums'
 import { useAuthStore } from '@/stores/auth'
+import { useAutoScheduleStore } from '@/stores/autoSchedule'
 import { formatDateTime } from '@/utils/format'
-import type { AuditItem, ConsentLevel, ConsentView } from '@/types/api'
+import { AUTO_SCHEDULE_MODES, getAutoScheduleMeta } from '@/utils/inboxLabels'
+import type { AuditItem, AutoScheduleMode, ConsentLevel, ConsentView } from '@/types/api'
 
 const auth = useAuthStore()
+const autoSchedule = useAutoScheduleStore()
 const route = useRoute()
+const autoScheduleCardRef = ref<HTMLElement | null>(null)
+const highlightAutoCard = ref(false)
 
 const levels: Array<{ code: ConsentLevel; order: number; name: string; desc: string }> = [
   { code: 'L0', order: 0, name: '关闭', desc: '不采集任何来源，已有任务保留' },
@@ -74,6 +79,17 @@ function applyView(data: ConsentView) {
   scope.qqGroups = Array.isArray(groups) ? (groups as string[]) : []
   scope.quietHours =
     Array.isArray(quiet) && quiet.length === 2 ? (quiet as string[]) : ['23:00', '07:00']
+  autoSchedule.syncFromConsent(data.scope?.autoScheduleMode, data.updatedAt)
+}
+
+async function selectAutoMode(code: AutoScheduleMode) {
+  if (autoSchedule.saving || code === autoSchedule.mode) return
+  try {
+    await autoSchedule.setMode(code)
+    ElMessage.success(`自动入程已切换为「${getAutoScheduleMeta(code).name}」`)
+  } catch (error) {
+    notifyError(error)
+  }
 }
 
 async function load() {
@@ -96,6 +112,7 @@ async function save() {
         notifyApps: scope.notifyApps,
         qqGroups: scope.qqGroups,
         quietHours: scope.quietHours,
+        autoScheduleMode: autoSchedule.mode,
       },
       crypto.randomUUID(),
     )
@@ -174,6 +191,14 @@ onMounted(async () => {
     triggerTargetHighlight(route.query.target)
   }
   await Promise.all([load(), loadConsentAudit(true)])
+  if (route.hash === '#auto-schedule') {
+    await nextTick()
+    autoScheduleCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    highlightAutoCard.value = true
+    window.setTimeout(() => {
+      highlightAutoCard.value = false
+    }, 2400)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -251,6 +276,48 @@ onBeforeUnmount(() => {
               {{ levelStateText(item.code, item.order) }}
             </span>
           </span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 自动入程规则（与待办收件箱实时同步） -->
+    <div
+      id="auto-schedule"
+      ref="autoScheduleCardRef"
+      class="g-card"
+      :class="{ 'is-highlight-card': highlightAutoCard }"
+    >
+      <div class="g-card__head">
+        <div>
+          <h2 class="g-card__title">自动入程规则</h2>
+          <p class="g-card__sub">
+            控制 AI 自动写入日程与拦入待办收件箱的边界，与「待办收件箱」顶部入口实时同步
+          </p>
+        </div>
+        <span class="pill pill--brand">
+          <span class="pill__dot" />
+          当前：{{ getAutoScheduleMeta(autoSchedule.mode).name }}
+        </span>
+      </div>
+
+      <div class="auto-mode-grid" role="radiogroup" aria-label="自动入程档位">
+        <button
+          v-for="item in AUTO_SCHEDULE_MODES"
+          :key="item.code"
+          type="button"
+          class="auto-mode-card"
+          :class="{ 'is-active': autoSchedule.mode === item.code }"
+          :disabled="autoSchedule.saving"
+          role="radio"
+          :aria-checked="autoSchedule.mode === item.code"
+          @click="selectAutoMode(item.code)"
+        >
+          <div class="auto-mode-card__top">
+            <span class="auto-mode-card__dot" aria-hidden="true" />
+            <span class="auto-mode-card__name">{{ item.name }}</span>
+            <span v-if="item.recommended" class="auto-mode-card__rec">推荐</span>
+          </div>
+          <p class="auto-mode-card__desc">{{ item.desc }}</p>
         </button>
       </div>
     </div>
@@ -366,3 +433,92 @@ onBeforeUnmount(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.is-highlight-card {
+  border-color: var(--pine, #1b6b5a);
+  box-shadow: 0 0 0 3px rgba(27, 107, 90, 0.14);
+  transition: box-shadow 0.3s ease, border-color 0.3s ease;
+}
+
+.auto-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.auto-mode-card {
+  text-align: left;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line, #e6ecea);
+  background: var(--surface, #f8fafb);
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.auto-mode-card:hover:not(:disabled) {
+  border-color: var(--pine-border, #cbe5dc);
+  background: #ffffff;
+}
+
+.auto-mode-card.is-active {
+  border-color: var(--pine, #1b6b5a);
+  background: var(--pine-soft, #edf6f3);
+}
+
+.auto-mode-card:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.auto-mode-card__top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.auto-mode-card__dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong, #d5dfdc);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.auto-mode-card.is-active .auto-mode-card__dot {
+  border-color: var(--pine, #1b6b5a);
+  background: var(--pine, #1b6b5a);
+  box-shadow: inset 0 0 0 2.5px #ffffff;
+}
+
+.auto-mode-card__name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink, #1e293b);
+}
+
+.auto-mode-card__rec {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pine, #1b6b5a);
+  color: #ffffff;
+}
+
+.auto-mode-card__desc {
+  margin: 8px 0 0 21px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-soft, #475569);
+}
+
+@media (max-width: 900px) {
+  .auto-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>

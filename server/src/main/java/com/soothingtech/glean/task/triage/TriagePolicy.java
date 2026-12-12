@@ -1,20 +1,23 @@
 package com.soothingtech.glean.task.triage;
 
+import com.soothingtech.glean.account.domain.AutoScheduleMode;
 import com.soothingtech.glean.task.config.TriageProperties;
 import com.soothingtech.glean.task.domain.TaskStatus;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 /**
- * 三档分流（#33）。
+ * 三档分流（#33）+ 自动入程档位（P3）。
  *
  * <ul>
- *   <li>置信度 ≥ high <b>且</b>（未要求时间，或本次确实有时间分项）→ {@link TaskStatus#CONFIRMED}</li>
- *   <li>置信度 ≥ low（但自动入库条件不满足）→ {@link TaskStatus#PENDING_CONFIRM}</li>
- *   <li>其余 → {@link TaskStatus#CANDIDATE}</li>
+ *   <li>{@link AutoScheduleMode#CONSERVATIVE}：不自动入程，conf ≥ low 进待确认，其余进候选</li>
+ *   <li>{@link AutoScheduleMode#BALANCED}（默认）：conf ≥ high 且有确定时间且要素齐全且无冲突 → 自动入程；其余 conf ≥ low 进待确认，&lt; low 进候选</li>
+ *   <li>{@link AutoScheduleMode#AGGRESSIVE}：conf ≥ low 且有时间且无冲突 → 自动入程；缺时间或冲突进待确认；&lt; low 进候选</li>
  * </ul>
- *
- * <p>「要求时间」的理由：没有时间的任务排不进日程，自动确认只会制造无法排程的条目；
- * 等 #31 时间归一化接入后，带时间的任务才会真正自动入库。
  */
 @Component
 public class TriagePolicy {
@@ -25,15 +28,81 @@ public class TriagePolicy {
         this.properties = properties;
     }
 
+    /** 兼容既有两参调用：按平衡档、无冲突、要素齐全判定 */
     public TaskStatus decide(double confidence, boolean hasTime) {
+        return decide(confidence, hasTime, true, false, true, false, false, AutoScheduleMode.BALANCED).status();
+    }
+
+    public Decision decide(double confidence,
+                           boolean hasTime,
+                           boolean preciseTime,
+                           boolean timeDefaulted,
+                           boolean titleRecognized,
+                           boolean placeAmbiguous,
+                           boolean hasConflict,
+                           AutoScheduleMode mode) {
         double value = Double.isNaN(confidence) ? 0.0 : confidence;
-        boolean autoConfirmAllowed = !properties.isRequireTimeForAutoConfirm() || hasTime;
-        if (value >= properties.getHigh() && autoConfirmAllowed) {
-            return TaskStatus.CONFIRMED;
+        AutoScheduleMode effectiveMode = mode == null ? AutoScheduleMode.DEFAULT : mode;
+        boolean requireTime = properties.isRequireTimeForAutoConfirm();
+        boolean timeSatisfied = !requireTime || hasTime;
+
+        TaskStatus status;
+        switch (effectiveMode) {
+            case CONSERVATIVE -> status = value >= properties.getLow()
+                    ? TaskStatus.PENDING_CONFIRM
+                    : TaskStatus.CANDIDATE;
+            case AGGRESSIVE -> {
+                if (value >= properties.getLow() && timeSatisfied && !hasConflict) {
+                    status = TaskStatus.CONFIRMED;
+                } else if (value >= properties.getLow()) {
+                    status = TaskStatus.PENDING_CONFIRM;
+                } else {
+                    status = TaskStatus.CANDIDATE;
+                }
+            }
+            case BALANCED -> {
+                boolean timeReady = !requireTime || (hasTime && preciseTime && !timeDefaulted);
+                if (value >= properties.getHigh() && timeReady && titleRecognized && !hasConflict) {
+                    status = TaskStatus.CONFIRMED;
+                } else if (value >= properties.getLow()) {
+                    status = TaskStatus.PENDING_CONFIRM;
+                } else {
+                    status = TaskStatus.CANDIDATE;
+                }
+            }
+            default -> status = TaskStatus.PENDING_CONFIRM;
         }
-        if (value >= properties.getLow()) {
-            return TaskStatus.PENDING_CONFIRM;
+
+        if (status == TaskStatus.CONFIRMED) {
+            return new Decision(status, List.of());
         }
-        return TaskStatus.CANDIDATE;
+
+        Set<String> reasons = new LinkedHashSet<>();
+        if (effectiveMode == AutoScheduleMode.CONSERVATIVE && value >= properties.getHigh() && timeSatisfied) {
+            reasons.add(TriageReasons.MODE_MANUAL);
+        }
+        if (hasConflict) {
+            reasons.add(TriageReasons.CONFLICT);
+        }
+        if (!hasTime) {
+            reasons.add(TriageReasons.TIME_MISSING);
+        } else if (!preciseTime) {
+            reasons.add(TriageReasons.TIME_VAGUE);
+        } else if (timeDefaulted) {
+            reasons.add(TriageReasons.TIME_DEFAULTED);
+        }
+        if (!titleRecognized) {
+            reasons.add(TriageReasons.TITLE_UNRECOGNIZED);
+        }
+        if (placeAmbiguous) {
+            reasons.add(TriageReasons.PLACE_AMBIGUOUS);
+        }
+        if (reasons.isEmpty()) {
+            reasons.add(TriageReasons.LOW_CONFIDENCE);
+        }
+        return new Decision(status, new ArrayList<>(reasons));
+    }
+
+    public record Decision(TaskStatus status, List<String> reasons) {
     }
 }

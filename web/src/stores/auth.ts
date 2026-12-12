@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import * as account from '../api/account'
 import { clearTokens, ensureDeviceId, loadTokens, saveTokens, type ApiError } from '../api/http'
 import type { ConsentLevel, Me, Tokens } from '../types/api'
+import { useClientConfigStore } from './clientConfig'
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({

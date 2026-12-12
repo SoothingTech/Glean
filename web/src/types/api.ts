@@ -27,6 +27,7 @@ export interface ConsentScope {
   notifyApps?: string[]
   qqGroups?: string[]
   quietHours?: string[]
+  autoScheduleMode?: string
 }
 
 export interface ConsentView {
@@ -220,6 +221,26 @@ export interface PlanItem {
   reason: string | null
   solver: string
   version: number
+  taskType?: string | null
+  taskTypeLabel?: string | null
+  deadline?: string | null
+  place?: string | null
+  taskStatus?: TaskStatus | null
+  taskVersion?: number | null
+  sourceSnippet?: string | null
+}
+
+/** 日历投影条目（GET /api/v1/views/calendar），用于顶部全天/DDL 横条补充 */
+export interface CalendarProjectionItem {
+  taskId: string
+  title: string
+  type: string | null
+  status: TaskStatus
+  start: string
+  end: string
+  deadline: string | null
+  confidence: number
+  reason: string | null
 }
 
 // ===== 视图聚合与任务写路径（#50 / #52 / #34）=====
@@ -246,7 +267,66 @@ export type TaskStatus =
   | 'CANCELLED'
   | 'EXPIRED'
 
-/** 收件箱条目（GET /api/v1/views/inbox） */
+/** 收件箱条目的来源渠道（由消息片段投影；老数据可能整体缺失） */
+export interface InboxSource {
+  sourceType: string | null
+  channelLabel: string | null
+  conversation: string | null
+  appName: string | null
+  sentAt: string | null
+}
+
+/** 与待办重叠的已有日程（P4） */
+export interface PlanConflict {
+  planId: string
+  taskId: string
+  title: string
+  start: string
+  end: string
+}
+
+/** 冲突顺延建议时段（P4） */
+export interface SuggestedSlot {
+  start: string
+  end: string
+  label: string
+}
+
+/** 多渠道合并来源条目（P6，含主任务最初的原始消息） */
+export interface InboxMergedSource {
+  messageId: string
+  primary: boolean
+  sender: string | null
+  sourceText: string | null
+  source: InboxSource | null
+  capturedAt: string | null
+}
+
+/** 收件箱 7 天历史记录条目（P5，GET /api/v1/views/inbox/history） */
+export interface InboxHistoryItem {
+  taskId: string
+  title: string
+  type: string | null
+  typeLabel: string | null
+  currentStatus: TaskStatus
+  currentStatusLabel: string
+  historyKind: 'AUTO' | 'HANDLED'
+  action: string
+  actionAt: string
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  sourceText: string | null
+  source: InboxSource | null
+  version: number
+  canReopen: boolean
+  canRemoveFromPlan: boolean
+}
+
+/**
+ * 收件箱条目（GET /api/v1/views/inbox）。
+ * 问号字段为收件箱重构（P2/P4/P6）新增：旧后端/老数据可能没有，前端必须降级展示。
+ */
 export interface InboxItem {
   taskId: string
   title: string
@@ -260,6 +340,48 @@ export interface InboxItem {
   sourceText: string | null
   version: number
   createdAt: string
+  typeLabel?: string | null
+  timePrecision?: string | null
+  degradedReason?: string | null
+  placeName?: string | null
+  placeText?: string | null
+  /** 消息原始发送者（片段 senderId） */
+  sender?: string | null
+  /** 用户补充的发件人身份，优先于 sender 展示 */
+  senderLabel?: string | null
+  note?: string | null
+  source?: InboxSource | null
+  /** 拦截原因编码，见 utils/inboxLabels.ts REASON_META */
+  reasons?: string[] | null
+  /** 精确日程冲突列表（P4，仅日程形态有值） */
+  conflicts?: PlanConflict[] | null
+  /** 空闲顺延时段建议（P4） */
+  suggestedSlots?: SuggestedSlot[] | null
+  /** 合并来源总数（P6，含主任务原始消息） */
+  mergedCount?: number | null
+  /** 合并来源明细（P6，含主任务原始消息） */
+  mergedSources?: InboxMergedSource[] | null
+}
+
+/** PATCH /tasks/{id} 可编辑字段；clear 列出要清空的字段（null 表示不改） */
+export interface TaskPatchBody {
+  title?: string
+  type?: string
+  windowStart?: string
+  windowEnd?: string
+  deadline?: string
+  senderLabel?: string
+  placeText?: string
+  note?: string
+  clear?: Array<'windowStart' | 'windowEnd' | 'deadline' | 'senderLabel' | 'placeText' | 'note'>
+}
+
+/** 自动入程档位（consent.scope.autoScheduleMode） */
+export type AutoScheduleMode = 'CONSERVATIVE' | 'BALANCED' | 'AGGRESSIVE'
+
+export interface AutoScheduleView {
+  mode: AutoScheduleMode
+  updatedAt: string | null
 }
 
 /** 任务详情（写路径返回） */
@@ -311,6 +433,18 @@ export interface TaskEvidence {
   extractTrace?: { rule: string; prompt: string; modelUsed: boolean }
 }
 
+export interface TaskSourceDetail {
+  messageId: string
+  text: string
+  capturedAt: string | null
+  conversationId?: string | null
+  sourceType: string | null
+  channelLabel?: string | null
+  conversationName?: string | null
+  appName?: string | null
+  sender?: string | null
+}
+
 export interface TaskDetailFull {
   id: string
   title: string
@@ -320,6 +454,10 @@ export interface TaskDetailFull {
   windowEnd: string | null
   deadline: string | null
   placeId: string | null
+  placeName?: string | null
+  placeText?: string | null
+  senderLabel?: string | null
+  note?: string | null
   confidence: number
   status: TaskStatus
   statusLabel: string
@@ -327,12 +465,7 @@ export interface TaskDetailFull {
   evidence: TaskEvidence
   degradedReason: string | null
   sourceMessageId: string
-  source: {
-    messageId: string
-    text: string
-    capturedAt: string | null
-    sourceType: string | null
-  } | null
+  source: TaskSourceDetail | null
   version: number
   createdAt: string
   updatedAt: string

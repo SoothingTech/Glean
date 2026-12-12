@@ -1,5 +1,5 @@
 import { api, apiBlob } from './http'
-import type { TaskDetailFull } from '../types/api'
+import type { TaskDetail, TaskDetailFull, TaskRevisionItem } from '../types/api'
 
 /** 任务详情：含来源原文与判读依据（字段区间 + 置信度明细） */
 export function getTask(id: string): Promise<TaskDetailFull> {
@@ -43,6 +43,15 @@ export function batchTasks(
     method: 'post',
     data: { action, taskIds },
     headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+  })
+}
+
+/** 撤回自动入程或恢复已忽略事项至收件箱（PENDING_CONFIRM） */
+export function reopenTask(taskId: string, version?: number): Promise<TaskDetail> {
+  return api<TaskDetail>({
+    url: `/tasks/${taskId}/reopen`,
+    method: 'post',
+    headers: version === undefined ? {} : { 'If-Match': String(version) },
   })
 }
 

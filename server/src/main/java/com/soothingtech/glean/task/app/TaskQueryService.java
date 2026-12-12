@@ -30,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,15 +55,18 @@ public class TaskQueryService implements TaskQueryFacade {
 
     private final TaskRepository taskRepository;
     private final com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository;
+    private final com.soothingtech.glean.task.domain.TaskMergedSourceRepository mergedSourceRepository;
     private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
 
     public TaskQueryService(TaskRepository taskRepository,
                             com.soothingtech.glean.task.domain.TaskRevisionRepository revisionRepository,
+                            com.soothingtech.glean.task.domain.TaskMergedSourceRepository mergedSourceRepository,
                             MessageQueryFacade messageQueryFacade,
                             ConsentFacade consentFacade) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
+        this.mergedSourceRepository = mergedSourceRepository;
         this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
     }
@@ -135,7 +139,10 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getDegradedReason(),
                 task.getVersion(),
                 Times.of(task.getCreatedAt()),
-                Times.of(task.getUpdatedAt()));
+                Times.of(task.getUpdatedAt()),
+                task.getPlaceText(),
+                task.getSenderLabel(),
+                task.getNote());
     }
 
     @Override
@@ -145,6 +152,21 @@ public class TaskQueryService implements TaskQueryFacade {
             return Optional.empty();
         }
         return taskRepository.findByIdAndUserId(taskId, userId).map(TaskQueryService::toView);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, TaskView> byIds(UUID userId, java.util.Collection<UUID> taskIds) {
+        if (userId == null || taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, TaskView> result = new LinkedHashMap<>();
+        for (Task task : taskRepository.findAllById(taskIds)) {
+            if (userId.equals(task.getUserId())) {
+                result.put(task.getId(), toView(task));
+            }
+        }
+        return result;
     }
 
     @Override
@@ -392,12 +414,39 @@ public class TaskQueryService implements TaskQueryFacade {
         if (fragment == null) {
             return null;
         }
+        Map<String, Object> meta = fragment.metadata() == null ? Map.of() : fragment.metadata();
+        String conversationName = firstNonBlank(
+                asString(meta.get("conversationName")),
+                asString(meta.get("groupName")),
+                fragment.conversationId());
         return new TaskSourceView(
                 fragment.id(),
                 fragment.text(),
                 Times.of(fragment.capturedAt()),
                 fragment.conversationId(),
-                fragment.sourceId() == null ? null : fragment.sourceId().code());
+                fragment.sourceId() == null ? null : fragment.sourceId().code(),
+                fragment.sourceId() == null ? null : fragment.sourceId().label(),
+                conversationName,
+                asString(meta.get("appName")),
+                asString(fragment.senderId()));
+    }
+
+    private static String asString(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            String clean = asString(v);
+            if (clean != null) {
+                return clean;
+            }
+        }
+        return null;
     }
 
     private static TaskListItemView toListItem(Task task) {
@@ -429,11 +478,16 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getSourceMessageId(),
                 task.getTitle(),
                 task.getType() == null ? null : task.getType().code(),
+                task.getType() == null ? null : task.getType().label(),
                 Times.of(task.getWindowStart()),
                 Times.of(task.getWindowEnd()),
                 Times.of(task.getDeadline()),
                 task.getPlaceId(),
                 placeNameOf(task),
+                task.getPlaceText(),
+                task.getSenderLabel(),
+                task.getNote(),
+                task.getTimePrecision(),
                 task.getConfidence() == null ? 0.0 : task.getConfidence().doubleValue(),
                 task.getStatus().code(),
                 task.getEvidence() == null ? Map.of() : task.getEvidence(),
@@ -441,6 +495,104 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getVersion(),
                 Times.of(task.getCreatedAt()),
                 Times.of(task.getUpdatedAt()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<com.soothingtech.glean.task.facade.TaskHistoryEntry> history(
+            UUID userId, String kind, int days, int limit) {
+        int safeDays = Math.max(1, Math.min(days, 30));
+        int safeLimit = Math.max(1, Math.min(limit, MAX_LIMIT));
+        boolean isAuto = "AUTO".equalsIgnoreCase(kind);
+        List<String> actions = isAuto
+                ? List.of(com.soothingtech.glean.task.domain.TaskRevision.ACTION_CREATED)
+                : List.of(
+                        com.soothingtech.glean.task.domain.TaskRevision.ACTION_CONFIRMED,
+                        com.soothingtech.glean.task.domain.TaskRevision.ACTION_CANCELLED);
+
+        OffsetDateTime since = OffsetDateTime.now().minusDays(safeDays);
+        List<com.soothingtech.glean.task.domain.TaskRevision> revs = revisionRepository.findUserRevisionsSince(
+                userId, actions, since, PageRequest.of(0, safeLimit * 3));
+
+        // 每个任务只保留最近一次符合口径的记录，严格区分系统自动入程与人工已处理
+        Map<UUID, com.soothingtech.glean.task.domain.TaskRevision> latestByTask = new LinkedHashMap<>();
+        for (com.soothingtech.glean.task.domain.TaskRevision rev : revs) {
+            if (latestByTask.containsKey(rev.getTaskId())) {
+                continue;
+            }
+            if (isAuto) {
+                boolean bySystem = "system:ingest".equals(rev.getActor());
+                Object afterStatus = rev.getAfter() == null ? null : rev.getAfter().get("status");
+                if (!bySystem || !TaskStatus.CONFIRMED.code().equals(String.valueOf(afterStatus))) {
+                    continue;
+                }
+            } else {
+                if ("system:ingest".equals(rev.getActor())) {
+                    continue;
+                }
+            }
+            latestByTask.put(rev.getTaskId(), rev);
+            if (latestByTask.size() >= safeLimit) {
+                break;
+            }
+        }
+        if (latestByTask.isEmpty()) {
+            return List.of();
+        }
+
+        Map<UUID, Task> taskMap = new LinkedHashMap<>();
+        for (Task t : taskRepository.findAllById(latestByTask.keySet())) {
+            if (userId.equals(t.getUserId())) {
+                taskMap.put(t.getId(), t);
+            }
+        }
+
+        List<com.soothingtech.glean.task.facade.TaskHistoryEntry> out = new ArrayList<>();
+        for (Map.Entry<UUID, com.soothingtech.glean.task.domain.TaskRevision> entry : latestByTask.entrySet()) {
+            Task task = taskMap.get(entry.getKey());
+            if (task == null) {
+                continue;
+            }
+            com.soothingtech.glean.task.domain.TaskRevision rev = entry.getValue();
+            TaskStatus cur = task.getStatus();
+            boolean canReopen = cur == TaskStatus.CONFIRMED
+                    || cur == TaskStatus.SCHEDULED
+                    || cur == TaskStatus.CANCELLED;
+            boolean canRemoveFromPlan = cur == TaskStatus.CONFIRMED
+                    || cur == TaskStatus.SCHEDULED;
+            out.add(new com.soothingtech.glean.task.facade.TaskHistoryEntry(
+                    task.getId(),
+                    task.getTitle(),
+                    task.getType() == null ? null : task.getType().code(),
+                    task.getType() == null ? null : task.getType().label(),
+                    cur.code(),
+                    cur.label(),
+                    isAuto ? "AUTO" : "HANDLED",
+                    rev.getAction(),
+                    Times.of(rev.getCreatedAt()),
+                    Times.of(task.getWindowStart()),
+                    Times.of(task.getWindowEnd()),
+                    Times.of(task.getDeadline()),
+                    task.getSourceMessageId(),
+                    task.getVersion(),
+                    canReopen,
+                    canRemoveFromPlan));
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, List<UUID>> mergedMessageIds(java.util.Collection<UUID> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, List<UUID>> grouped = new LinkedHashMap<>();
+        for (com.soothingtech.glean.task.domain.TaskMergedSource row :
+                mergedSourceRepository.findByTaskIdInOrderByMergedAtAsc(taskIds)) {
+            grouped.computeIfAbsent(row.getTaskId(), k -> new ArrayList<>()).add(row.getMessageId());
+        }
+        return grouped;
     }
 
     private record Cursor(OffsetDateTime time, UUID id) {

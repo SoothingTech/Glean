@@ -1,5 +1,6 @@
 package com.soothingtech.glean.task.app;
 
+import com.soothingtech.glean.account.domain.AutoScheduleMode;
 import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.ingest.facade.MessageFragment;
@@ -69,6 +70,8 @@ public class TaskSkeletonService {
     /** #33：字段级加权置信度与三档分流 */
     private final TriagePolicy triagePolicy;
     private final TriageProperties triageProperties;
+    /** P6：多渠道重复消息合并挂载 */
+    private final TaskMergeService taskMergeService;
 
 public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
@@ -78,7 +81,8 @@ public TaskSkeletonService(TaskRepository taskRepository,
                                ExtractionGateway extractionGateway,
                                ExtractionProperties extractionProperties,
                                TriagePolicy triagePolicy,
-                               TriageProperties triageProperties) 
+                               TriageProperties triageProperties,
+                               TaskMergeService taskMergeService) 
 {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
@@ -89,6 +93,7 @@ public TaskSkeletonService(TaskRepository taskRepository,
         this.extractionProperties = extractionProperties;
         this.triagePolicy = triagePolicy;
         this.triageProperties = triageProperties;
+        this.taskMergeService = taskMergeService;
 }
 
     /**
@@ -108,7 +113,8 @@ public TaskSkeletonService(TaskRepository taskRepository,
             log.info("授权不足，跳过建任务 userId={} messageId={}", userId, messageId);
             return false;
         }
-        if (taskRepository.findBySourceMessageId(messageId).isPresent()) {
+        if (taskRepository.findBySourceMessageId(messageId).isPresent()
+                || taskMergeService.alreadyMerged(messageId)) {
             return false;
         }
         Optional<MessageFragment> fragment = messageQueryFacade.byId(messageId);
@@ -155,13 +161,45 @@ public TaskSkeletonService(TaskRepository taskRepository,
             parts.put("c_time", timeConfidence);
         }
         double confidenceValue = ConfidenceCalculator.calculate(parts, weights);
+        AutoScheduleMode mode = consentFacade.autoScheduleMode(userId);
+
+        // P6：同一事件的新消息直接挂载到已有主任务下，补全缺失要素并刷新分流状态，不再新建重复任务
+        if (taskMergeService.tryMerge(userId, messageId, type, title, draft, confidenceValue, mode).isPresent()) {
+            return true;
+        }
+
         java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(parts, weights);
         boolean hasTime = hasTime(draft);
-        TaskStatus initialStatus = triagePolicy.decide(confidenceValue, hasTime);
+        boolean preciseTime = hasTime && draft.timePrecision() != com.soothingtech.glean.task.extract.TimePrecision.RANGE;
+        boolean timeDefaulted = hasTime
+                && draft.timePrecision() == com.soothingtech.glean.task.extract.TimePrecision.DAY
+                && draft.deadline() != null;
+        boolean titleRecognized = draft.hasTitle() && !draft.degraded();
+        boolean placeAmbiguous = draft.placeId() == null
+                && draft.placeMatch() != null
+                && draft.placeMatch().candidates().size() > 1;
+        boolean hasConflict = hasTime
+                && mode != AutoScheduleMode.CONSERVATIVE
+                && hasApproximateTimeConflict(userId, draft);
+
+        TriagePolicy.Decision decision = triagePolicy.decide(
+                confidenceValue,
+                hasTime,
+                preciseTime,
+                timeDefaulted,
+                titleRecognized,
+                placeAmbiguous,
+                hasConflict,
+                mode);
+        TaskStatus initialStatus = decision.status();
         BigDecimal confidence = BigDecimal.valueOf(confidenceValue).setScale(2, java.math.RoundingMode.HALF_UP);
         evidence.put("confidenceTotal", confidenceValue);
         evidence.put("confidencePartsUsed", partsUsed);
         evidence.put("confidenceExplain", ConfidenceCalculator.explain(parts, weights));
+        evidence.put("autoScheduleMode", mode.name());
+        if (!decision.reasons().isEmpty()) {
+            evidence.put("triageReasons", decision.reasons());
+        }
 
         Task task = new Task(UUID.randomUUID(), userId, messageId,
                 title, type, confidence, initialStatus, evidence);
@@ -172,8 +210,12 @@ public TaskSkeletonService(TaskRepository taskRepository,
         task.setDeadline(draft.deadline());
         // 没有时间 → 列写 null（表示"没有时间"），而不是 UNKNOWN 这种伪值（评审非阻塞 8）
         task.setTimePrecision(hasTime(draft) ? draft.timePrecision().code() : null);
-        // 地点：只有唯一命中才写 place_id；多候选/未命中保持 null，候选与原文留在 evidence（#32）
+        // 地点：唯一命中 POI 写 place_id；未命中词典但规则抽取到校园实体地点/线上平台时写入 place_text
         task.setPlaceId(draft.placeId());
+        if (draft.placeId() == null && draft.placeMatch() != null && draft.placeMatch().rawText() != null) {
+            String rawPlace = draft.placeMatch().rawText();
+            task.setPlaceText(rawPlace.length() <= 120 ? rawPlace : rawPlace.substring(0, 120));
+        }
 
         try {
             taskRepository.saveAndFlush(task);
@@ -292,6 +334,44 @@ public TaskSkeletonService(TaskRepository taskRepository,
 
     private static String sourceOf(MessageFragment fragment) {
         return fragment.sourceId() == null ? null : fragment.sourceId().code();
+    }
+
+    /**
+     * 近似冲突判断（仅在 task 模块内比对同用户已确认/已排程任务的时间窗，不依赖 plan 模块）。
+     */
+    private boolean hasApproximateTimeConflict(UUID userId, Draft draft) {
+        java.time.OffsetDateTime[] target = effectiveInterval(
+                draft.windowStart(), draft.windowEnd(), draft.deadline());
+        if (target == null) {
+            return false;
+        }
+        java.util.List<Task> active = taskRepository.findByUserIdAndStatusInOrderByCreatedAtDesc(
+                userId,
+                java.util.List.of(TaskStatus.CONFIRMED, TaskStatus.SCHEDULED),
+                org.springframework.data.domain.PageRequest.of(0, 100));
+        for (Task existing : active) {
+            java.time.OffsetDateTime[] span = effectiveInterval(
+                    existing.getWindowStart(), existing.getWindowEnd(), existing.getDeadline());
+            if (span != null && target[0].isBefore(span[1]) && span[0].isBefore(target[1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static java.time.OffsetDateTime[] effectiveInterval(java.time.OffsetDateTime start,
+                                                                 java.time.OffsetDateTime end,
+                                                                 java.time.OffsetDateTime deadline) {
+        if (start != null && end != null && end.isAfter(start)) {
+            return new java.time.OffsetDateTime[]{start, end};
+        }
+        if (start != null) {
+            return new java.time.OffsetDateTime[]{start, start.plusMinutes(30)};
+        }
+        if (deadline != null) {
+            return new java.time.OffsetDateTime[]{deadline.minusMinutes(30), deadline};
+        }
+        return null;
     }
 
 }

@@ -260,4 +260,23 @@ class PlaceAlignerTest {
         assertThat(reloaded.matchTerms()).first().isEqualTo("第三食堂"); // 最长优先
         assertThat(Map.of("name", reloaded.getName())).containsEntry("name", "三食堂");
     }
+
+    @Test
+    void extractsCommonCampusBuildingsClassroomsAndOnlinePlatformsWithoutPoiDictionary() {
+        // 即使当前用户没有任何自定义 POI 词条，也应抽取常见校园楼宇教室与线上平台
+        PlaceMatch m1 = placeAligner.align("任胜兵：今天去科教南楼206教室上课", userId);
+        assertThat(m1.rawText()).isEqualTo("科教南楼206教室");
+
+        PlaceMatch m2 = placeAligner.align("通知：明天中午12:40在信息楼114开会", userId);
+        assertThat(m2.rawText()).isEqualTo("信息楼114");
+
+        PlaceMatch m3 = placeAligner.align("请各位同学明晚20:00前在学习通提交操作系统实验报告", userId);
+        assertThat(m3.rawText()).isEqualTo("学习通");
+
+        PlaceMatch m4 = placeAligner.align("周三下午在教三-201参加答辩", userId);
+        assertThat(m4.rawText()).isEqualTo("教三-201");
+
+        PlaceMatch m5 = placeAligner.align("今晚19:30腾讯会议讨论大作业", userId);
+        assertThat(m5.rawText()).isEqualTo("腾讯会议");
+    }
 }
