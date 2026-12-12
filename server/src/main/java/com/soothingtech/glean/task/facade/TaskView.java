@@ -1,6 +1,5 @@
 package com.soothingtech.glean.task.facade;
 
-import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.UUID;
@@ -12,11 +11,16 @@ public record TaskView(
         UUID sourceMessageId,
         String title,
         String type,
+        String typeLabel,
         OffsetDateTime windowStart,
         OffsetDateTime windowEnd,
         OffsetDateTime deadline,
         UUID placeId,
         String placeName,
+        String placeText,
+        String senderLabel,
+        String note,
+        String timePrecision,
         double confidence,
         String status,
         Map<String, Object> evidence,

@@ -5,10 +5,16 @@ import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
 import com.soothingtech.glean.common.Times;
+import com.soothingtech.glean.ingest.facade.MessageFragment;
+import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
+import com.soothingtech.glean.plan.facade.PlanQueryFacade;
+import com.soothingtech.glean.plan.facade.PlanTimeView;
 import com.soothingtech.glean.remind.api.dto.ReminderView;
 import com.soothingtech.glean.remind.domain.Reminder;
 import com.soothingtech.glean.remind.config.RemindSuppressProperties;
 import com.soothingtech.glean.remind.domain.ReminderRepository;
+import com.soothingtech.glean.task.facade.TaskQueryFacade;
+import com.soothingtech.glean.task.facade.TaskView;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -21,7 +27,9 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -51,6 +59,7 @@ public class ReminderService {
     /** 提醒提前量：安排在开始前 10 分钟 */
     private static final Duration LEAD = Duration.ofMinutes(10);
     private static final int POLL_BATCH = 50;
+    private static final int SNIPPET_MAX_CODEPOINTS = 160;
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     /** 允许的确认结果，避免脏值落库（评审 S3） */
     private static final Set<String> ALLOWED_RESULTS = Set.of(
@@ -59,6 +68,9 @@ public class ReminderService {
     private final ReminderRepository repository;
     private final StringRedisTemplate redis;
     private final ConsentFacade consentFacade;
+    private final TaskQueryFacade taskQueryFacade;
+    private final PlanQueryFacade planQueryFacade;
+    private final MessageQueryFacade messageQueryFacade;
     /** #48：免打扰 / 每日上限 / 去重 */
     private final RemindSuppressProperties suppressProperties;
     /** ReminderFired 事件（5.4.2）：投递/抑制后通知下游（推送、审计、视图） */
@@ -70,6 +82,9 @@ public class ReminderService {
     public ReminderService(ReminderRepository repository,
                            StringRedisTemplate redis,
                            ConsentFacade consentFacade,
+                           TaskQueryFacade taskQueryFacade,
+                           PlanQueryFacade planQueryFacade,
+                           MessageQueryFacade messageQueryFacade,
                            RemindSuppressProperties suppressProperties,
                            @org.springframework.beans.factory.annotation.Value(
                                    "${glean.events.reminder-fired-key:glean:events:reminder_fired}")
@@ -83,6 +98,9 @@ public class ReminderService {
         this.repository = repository;
         this.redis = redis;
         this.consentFacade = consentFacade;
+        this.taskQueryFacade = taskQueryFacade;
+        this.planQueryFacade = planQueryFacade;
+        this.messageQueryFacade = messageQueryFacade;
         this.suppressProperties = suppressProperties;
         this.firedStreamKey = firedStreamKey;
         this.firedMaxLen = firedMaxLen;
@@ -292,7 +310,7 @@ public class ReminderService {
             }
             reminders = repository.findByUserIdAndTriggerAtBetweenOrderByTriggerAtAsc(userId, from, to);
         }
-        return reminders.stream().map(ReminderService::toView).toList();
+        return toViews(userId, reminders);
     }
 
     /**
@@ -309,12 +327,30 @@ public class ReminderService {
         OffsetDateTime since = sinceRaw == null || sinceRaw.isBlank()
                 ? OffsetDateTime.now(ZONE).minusDays(7)
                 : parse(sinceRaw, "since");
-        return repository
+        List<Reminder> rows = repository
                 .findByUserIdAndStateAndResultAndTriggerAtAfterOrderByTriggerAtAsc(
-                        userId, Reminder.STATE_SENT, Reminder.RESULT_DELIVERED, since)
-                .stream()
-                .map(ReminderService::toView)
-                .toList();
+                        userId, Reminder.STATE_SENT, Reminder.RESULT_DELIVERED, since);
+        return toViews(userId, rows);
+    }
+
+    /** 全部已读：将当前用户最近 7 天（或 since 之后）所有已送达待确认提醒批量标为 ACKED */
+    @Transactional
+    public int ackAllPending(UUID userId, String sinceRaw) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        OffsetDateTime since = sinceRaw == null || sinceRaw.isBlank()
+                ? OffsetDateTime.now(ZONE).minusDays(7)
+                : parse(sinceRaw, "since");
+        List<Reminder> rows = repository
+                .findByUserIdAndStateAndResultAndTriggerAtAfterOrderByTriggerAtAsc(
+                        userId, Reminder.STATE_SENT, Reminder.RESULT_DELIVERED, since);
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        for (Reminder reminder : rows) {
+            reminder.markAcked(Reminder.RESULT_ACKED);
+        }
+        repository.saveAll(rows);
+        return rows.size();
     }
 
     /** 客户端确认已展示 / 忽略；幂等，且拒绝脏结果值与已取消的提醒 */
@@ -334,7 +370,7 @@ public class ReminderService {
         }
         reminder.markAcked(result);
         repository.save(reminder);
-        return toView(reminder);
+        return toView(userId, reminder);
     }
 
     /**
@@ -364,7 +400,7 @@ public class ReminderService {
         Reminder next = repository.save(new Reminder(userId, current.getPlanId(), current.getTaskId(),
                 snoozeUntil, current.getChannel()));
         enqueue(next.getId(), snoozeUntil);
-        return toView(next);
+        return toView(userId, next);
     }
 
     /**
@@ -431,10 +467,102 @@ public class ReminderService {
         }
     }
 
-    private static ReminderView toView(Reminder reminder) {
-        return new ReminderView(reminder.getId(), reminder.getPlanId(), reminder.getTaskId(),
-                Times.of(reminder.getTriggerAt()), reminder.getChannel(),
-                reminder.getState(), reminder.getResult());
+    private ReminderView toView(UUID userId, Reminder reminder) {
+        return toViews(userId, List.of(reminder)).get(0);
+    }
+
+    /** 批量装配提醒视图：通过三大只读门面一次性补齐任务标题、排程起止时间、地点与原文摘要，避免 1+N */
+    private List<ReminderView> toViews(UUID userId, List<Reminder> reminders) {
+        if (reminders.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> taskIds = new LinkedHashSet<>();
+        Set<UUID> planIds = new LinkedHashSet<>();
+        for (Reminder r : reminders) {
+            if (r.getTaskId() != null) {
+                taskIds.add(r.getTaskId());
+            }
+            if (r.getPlanId() != null) {
+                planIds.add(r.getPlanId());
+            }
+        }
+        Map<UUID, TaskView> taskMap = taskQueryFacade.byIds(userId, taskIds);
+        Map<UUID, PlanTimeView> planById = planQueryFacade.byIds(userId, planIds);
+        Map<UUID, PlanTimeView> currentPlanByTask = planQueryFacade.currentByTaskIds(userId, taskIds);
+
+        Set<UUID> messageIds = new LinkedHashSet<>();
+        for (TaskView task : taskMap.values()) {
+            if (task.sourceMessageId() != null) {
+                messageIds.add(task.sourceMessageId());
+            }
+        }
+        Map<UUID, MessageFragment> fragmentMap = messageQueryFacade.byIds(userId, messageIds);
+
+        List<ReminderView> result = new ArrayList<>(reminders.size());
+        for (Reminder r : reminders) {
+            TaskView task = r.getTaskId() == null ? null : taskMap.get(r.getTaskId());
+            PlanTimeView plan = r.getTaskId() == null ? null : currentPlanByTask.get(r.getTaskId());
+            if (plan == null && r.getPlanId() != null) {
+                plan = planById.get(r.getPlanId());
+            }
+            MessageFragment fragment = task == null || task.sourceMessageId() == null
+                    ? null
+                    : fragmentMap.get(task.sourceMessageId());
+            result.add(new ReminderView(
+                    r.getId(),
+                    r.getPlanId(),
+                    r.getTaskId(),
+                    Times.of(r.getTriggerAt()),
+                    r.getChannel(),
+                    r.getState(),
+                    r.getResult(),
+                    task == null ? null : task.title(),
+                    task == null ? null : task.type(),
+                    task == null ? null : task.typeLabel(),
+                    plan == null ? null : plan.start(),
+                    plan == null ? null : plan.end(),
+                    resolvePlace(task),
+                    snippetOf(fragment)));
+        }
+        return result;
+    }
+
+    private static String resolvePlace(TaskView task) {
+        if (task == null) {
+            return null;
+        }
+        if (task.placeText() != null && !task.placeText().isBlank()) {
+            return task.placeText().trim();
+        }
+        if (task.placeName() != null && !task.placeName().isBlank()) {
+            return task.placeName().trim();
+        }
+        if (task.evidence() != null) {
+            Object placeObj = task.evidence().get("place");
+            if (placeObj instanceof Map<?, ?> placeMap) {
+                Object text = placeMap.get("text");
+                if (text != null && !String.valueOf(text).isBlank()) {
+                    return String.valueOf(text).trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String snippetOf(MessageFragment fragment) {
+        if (fragment == null || fragment.text() == null) {
+            return null;
+        }
+        String trimmed = fragment.text().trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        int cpCount = trimmed.codePointCount(0, trimmed.length());
+        if (cpCount <= SNIPPET_MAX_CODEPOINTS) {
+            return trimmed;
+        }
+        int endOffset = trimmed.offsetByCodePoints(0, SNIPPET_MAX_CODEPOINTS);
+        return trimmed.substring(0, endOffset);
     }
 
     private static OffsetDateTime parse(String raw, String field) {

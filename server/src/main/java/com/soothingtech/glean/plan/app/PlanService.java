@@ -5,7 +5,10 @@ import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
 import com.soothingtech.glean.common.Times;
+import com.soothingtech.glean.ingest.facade.MessageFragment;
+import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
 import com.soothingtech.glean.plan.api.dto.PlanView;
+import com.soothingtech.glean.plan.config.PlanProperties;
 import com.soothingtech.glean.plan.domain.Plan;
 import com.soothingtech.glean.plan.domain.PlanRepository;
 import com.soothingtech.glean.remind.app.ReminderService;
@@ -20,10 +23,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -53,25 +58,34 @@ public class PlanService {
     private static final LocalTime DAY_END = LocalTime.of(21, 0);
     private static final int HORIZON_DAYS = 14;
     private static final int QUERY_LIMIT = 100;
+    private static final int SNIPPET_MAX_CODEPOINTS = 160;
+    private static final Duration MIN_DURATION = Duration.ofMinutes(5);
     private static final Duration MAX_DURATION = Duration.ofHours(4);
+    private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
     private final PlanRepository planRepository;
     private final TaskQueryFacade taskQueryFacade;
+    private final MessageQueryFacade messageQueryFacade;
     private final ConsentFacade consentFacade;
     private final ReminderService reminderService;
     /** #41 与任务状态的接缝：排程成功后把任务标为已排程 */
     private final TaskStatusFacade taskStatusFacade;
+    private final PlanProperties planProperties;
 
     public PlanService(PlanRepository planRepository,
                        TaskQueryFacade taskQueryFacade,
+                       MessageQueryFacade messageQueryFacade,
                        ConsentFacade consentFacade,
                        ReminderService reminderService,
-                       TaskStatusFacade taskStatusFacade) {
+                       TaskStatusFacade taskStatusFacade,
+                       PlanProperties planProperties) {
         this.planRepository = planRepository;
         this.taskQueryFacade = taskQueryFacade;
+        this.messageQueryFacade = messageQueryFacade;
         this.consentFacade = consentFacade;
         this.reminderService = reminderService;
         this.taskStatusFacade = taskStatusFacade;
+        this.planProperties = planProperties;
     }
 
     /** 重排：把所有可排任务重新放一遍，旧方案标为被取代（不删除，保留历史） */
@@ -139,7 +153,7 @@ public class PlanService {
             registerReminderQuietly(userId, saved, task);
             busy.add(new Interval(start, end));
             scheduledTaskIds.add(task.id());
-            result.add(toView(saved, task.title()));
+            result.add(toView(saved, task));
         }
 
         // 排程成功 → 任务进入 SCHEDULED（失败只告警，不影响排程本身）
@@ -182,20 +196,117 @@ public class PlanService {
         if (!to.isAfter(from)) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "区间需满足 to > from");
         }
-        return planRepository
+        List<Plan> plans = planRepository
                 .findByUserIdAndSupersededByIsNullAndStartAtLessThanAndEndAtGreaterThanOrderByStartAtAsc(
-                        userId, to, from)
-                .stream()
-                .map(plan -> toView(plan, taskQueryFacade.byId(userId, plan.getTaskId())
-                        .map(TaskView::title).orElse(null)))
-                .toList();
+                        userId, to, from);
+        if (plans.isEmpty()) {
+            return List.of();
+        }
+        Set<UUID> taskIds = new HashSet<>();
+        for (Plan plan : plans) {
+            taskIds.add(plan.getTaskId());
+        }
+        Map<UUID, TaskView> taskMap = taskQueryFacade.byIds(userId, taskIds);
+        Set<UUID> messageIds = new HashSet<>();
+        for (TaskView task : taskMap.values()) {
+            if (task.sourceMessageId() != null) {
+                messageIds.add(task.sourceMessageId());
+            }
+        }
+        Map<UUID, MessageFragment> fragmentMap = messageQueryFacade.byIds(userId, messageIds);
+        List<PlanView> result = new ArrayList<>(plans.size());
+        for (Plan plan : plans) {
+            TaskView task = taskMap.get(plan.getTaskId());
+            // 过滤掉已终态或已退回收件箱的任务，消除 TaskClosed 异步消费 5s 窗口内的幽灵日程
+            if (task != null && !isActiveScheduled(task.status())) {
+                continue;
+            }
+            MessageFragment fragment = task == null || task.sourceMessageId() == null
+                    ? null
+                    : fragmentMap.get(task.sourceMessageId());
+            result.add(toView(plan, task, snippetOf(fragment)));
+        }
+        return result;
+    }
+
+    /**
+     * 单条重新排程：仅为指定方案寻找下一个可用空闲时段，不打乱用户的其他日程。
+     * 若当前位置之后已无空闲，则回退到约束区间内最早的空闲时段；完全无解抛 E3001 且保留原方案。
+     */
+    @Transactional
+    public PlanView replanSingle(UUID userId, UUID planId) {
+        consentFacade.atLeast(userId, ConsentLevel.L1);
+        Plan current = planRepository.findByIdAndUserIdAndSupersededByIsNull(planId, userId)
+                .orElseThrow(() -> new BizException(ErrorCodes.PLAN_NOT_FOUND, 404, "方案不存在或已被取代"));
+        TaskView task = taskQueryFacade.byId(userId, current.getTaskId())
+                .orElseThrow(() -> new BizException(ErrorCodes.TASK_NOT_FOUND, 404, "任务不存在或无权访问"));
+        if (!isActiveScheduled(task.status())) {
+            throw new BizException(ErrorCodes.TASK_ILLEGAL_TRANSITION, 409, "当前任务状态不支持重新排程");
+        }
+
+        Plan locked = planRepository.lockCurrentByTaskId(task.id())
+                .filter(p -> p.getId().equals(current.getId()))
+                .orElseThrow(() -> new BizException(ErrorCodes.PLAN_NOT_FOUND, 404, "方案已被更新，请刷新后重试"));
+
+        List<Plan> allCurrent = planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId);
+        Set<UUID> otherTaskIds = new HashSet<>();
+        for (Plan other : allCurrent) {
+            if (!other.getTaskId().equals(task.id())) {
+                otherTaskIds.add(other.getTaskId());
+            }
+        }
+        Map<UUID, TaskView> otherTasks = taskQueryFacade.byIds(userId, otherTaskIds);
+        List<Interval> busy = new ArrayList<>();
+        for (Plan other : allCurrent) {
+            if (other.getTaskId().equals(task.id())) {
+                continue;
+            }
+            TaskView otherTask = otherTasks.get(other.getTaskId());
+            if (otherTask != null && !isActiveScheduled(otherTask.status())) {
+                continue;
+            }
+            busy.add(new Interval(Times.of(other.getStartAt()), Times.of(other.getEndAt())));
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(Times.ZONE).withSecond(0).withNano(0);
+        OffsetDateTime horizonEnd = now.plusDays(HORIZON_DAYS);
+        OffsetDateTime earliestRaw = task.windowStart() != null && task.windowStart().isAfter(now)
+                ? task.windowStart()
+                : now;
+        OffsetDateTime latestRaw = task.windowEnd() != null ? task.windowEnd() : task.deadline();
+        OffsetDateTime earliest = Times.of(earliestRaw);
+        OffsetDateTime latest = Times.of(latestRaw);
+
+        Duration duration = Duration.between(Times.of(locked.getStartAt()), Times.of(locked.getEndAt()));
+        if (duration.compareTo(MIN_DURATION) < 0 || duration.compareTo(MAX_DURATION) > 0) {
+            duration = durationOf(task.type());
+        }
+
+        OffsetDateTime afterCurrent = Times.of(locked.getEndAt()).plus(BUFFER);
+        OffsetDateTime preferredEarliest = afterCurrent.isAfter(earliest) ? afterCurrent : earliest;
+        OffsetDateTime start = place(preferredEarliest, latest, duration, busy, horizonEnd);
+        if (start == null) {
+            start = place(earliest, latest, duration, busy, horizonEnd);
+        }
+        if (start == null) {
+            throw new BizException(ErrorCodes.PLAN_NO_SOLUTION, 409, "排程无解：当前没有可用时段");
+        }
+        OffsetDateTime end = start.plus(duration);
+
+        Plan next = new Plan(userId, task.id(), start, end,
+                reason(task, start), SOLVER_GREEDY, locked.getVersion() + 1);
+        locked.supersede(next.getId());
+        planRepository.saveAndFlush(locked);
+        Plan saved = planRepository.saveAndFlush(next);
+        registerReminderQuietly(userId, saved, task);
+        return toView(saved, task);
     }
 
     /**
      * 改期（#45）：把当前方案移到新时段，旧行标记被取代，版本号 +1。
      *
-     * <p>校验（评审 I3）：不能改到过去、必须落在 09:00–21:00、时长不超过 4 小时、
-     * 且不能与同用户其它当前方案重叠——否则「方案两两不重叠」这个不变量一次 move 就破了。
+     * <p>校验（评审 I3）：不能改到过去、必须落在可配置的手动改期作息窗内（默认 06:00–23:30）、
+     * 时长不超过 4 小时、且不能与同用户其它活跃方案重叠——否则「方案两两不重叠」这个不变量一次 move 就破了。
      */
     @Transactional
     public PlanView move(UUID userId, UUID planId, Integer expectedVersion,
@@ -213,10 +324,13 @@ public class PlanService {
         if (start.isBefore(now.minusMinutes(1))) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "不能把安排改到过去");
         }
-        OffsetDateTime dayStart = start.toLocalDate().atTime(DAY_START).atZone(Times.ZONE).toOffsetDateTime();
-        OffsetDateTime dayEnd = start.toLocalDate().atTime(DAY_END).atZone(Times.ZONE).toOffsetDateTime();
+        LocalTime manualStart = planProperties.getManualStart();
+        LocalTime manualEnd = planProperties.getManualEnd();
+        OffsetDateTime dayStart = start.toLocalDate().atTime(manualStart).atZone(Times.ZONE).toOffsetDateTime();
+        OffsetDateTime dayEnd = start.toLocalDate().atTime(manualEnd).atZone(Times.ZONE).toOffsetDateTime();
         if (start.isBefore(dayStart) || end.isAfter(dayEnd)) {
-            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "改期需在 09:00–21:00 之间");
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400,
+                    "改期需在 " + HH_MM.format(manualStart) + "–" + HH_MM.format(manualEnd) + " 之间");
         }
 
         Plan current = planRepository.findByIdAndUserIdAndSupersededByIsNull(planId, userId)
@@ -226,8 +340,20 @@ public class PlanService {
                     "版本冲突：期望 " + expectedVersion + "，实际 " + current.getVersion());
         }
 
-        for (Plan other : planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId)) {
+        List<Plan> allCurrent = planRepository.findByUserIdAndSupersededByIsNullOrderByStartAtAsc(userId);
+        Set<UUID> otherTaskIds = new HashSet<>();
+        for (Plan other : allCurrent) {
+            if (!other.getId().equals(current.getId()) && !other.getTaskId().equals(current.getTaskId())) {
+                otherTaskIds.add(other.getTaskId());
+            }
+        }
+        Map<UUID, TaskView> otherTasks = taskQueryFacade.byIds(userId, otherTaskIds);
+        for (Plan other : allCurrent) {
             if (other.getId().equals(current.getId()) || other.getTaskId().equals(current.getTaskId())) {
+                continue;
+            }
+            TaskView otherTask = otherTasks.get(other.getTaskId());
+            if (otherTask != null && !isActiveScheduled(otherTask.status())) {
                 continue;
             }
             OffsetDateTime otherStart = Times.of(other.getStartAt());
@@ -245,10 +371,11 @@ public class PlanService {
         current.supersede(next.getId());
         planRepository.saveAndFlush(current);
         Plan saved = planRepository.saveAndFlush(next);
-        taskQueryFacade.byId(userId, saved.getTaskId()).ifPresent(task -> registerReminderQuietly(userId, saved, task));
-
-        String title = taskQueryFacade.byId(userId, saved.getTaskId()).map(TaskView::title).orElse(null);
-        return toView(saved, title);
+        TaskView task = taskQueryFacade.byId(userId, saved.getTaskId()).orElse(null);
+        if (task != null) {
+            registerReminderQuietly(userId, saved, task);
+        }
+        return toView(saved, task);
     }
 
     private void registerReminderQuietly(UUID userId, Plan plan, TaskView task) {
@@ -260,10 +387,73 @@ public class PlanService {
         }
     }
 
-    private PlanView toView(Plan plan, String title) {
-        return new PlanView(plan.getId(), plan.getTaskId(), title,
-                Times.of(plan.getStartAt()), Times.of(plan.getEndAt()),
-                plan.getReason(), plan.getSolver(), plan.getVersion());
+    private PlanView toView(Plan plan, TaskView task) {
+        String snippet = null;
+        if (task != null && task.sourceMessageId() != null) {
+            snippet = snippetOf(messageQueryFacade.byId(task.sourceMessageId()).orElse(null));
+        }
+        return toView(plan, task, snippet);
+    }
+
+    private PlanView toView(Plan plan, TaskView task, String sourceSnippet) {
+        return new PlanView(
+                plan.getId(),
+                plan.getTaskId(),
+                task == null ? null : task.title(),
+                Times.of(plan.getStartAt()),
+                Times.of(plan.getEndAt()),
+                plan.getReason(),
+                plan.getSolver(),
+                plan.getVersion(),
+                task == null ? null : task.type(),
+                task == null ? null : task.typeLabel(),
+                task == null ? null : Times.of(task.deadline()),
+                resolvePlace(task),
+                task == null ? null : task.status(),
+                task == null ? null : task.version(),
+                sourceSnippet);
+    }
+
+    private static String snippetOf(MessageFragment fragment) {
+        if (fragment == null || fragment.text() == null) {
+            return null;
+        }
+        String trimmed = fragment.text().trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        int cpCount = trimmed.codePointCount(0, trimmed.length());
+        if (cpCount <= SNIPPET_MAX_CODEPOINTS) {
+            return trimmed;
+        }
+        int endOffset = trimmed.offsetByCodePoints(0, SNIPPET_MAX_CODEPOINTS);
+        return trimmed.substring(0, endOffset);
+    }
+
+    private static boolean isActiveScheduled(String status) {
+        return "CONFIRMED".equals(status) || "SCHEDULED".equals(status);
+    }
+
+    private static String resolvePlace(TaskView task) {
+        if (task == null) {
+            return null;
+        }
+        if (task.placeText() != null && !task.placeText().isBlank()) {
+            return task.placeText().trim();
+        }
+        if (task.placeName() != null && !task.placeName().isBlank()) {
+            return task.placeName().trim();
+        }
+        if (task.evidence() != null) {
+            Object placeObj = task.evidence().get("place");
+            if (placeObj instanceof Map<?, ?> placeMap) {
+                Object text = placeMap.get("text");
+                if (text != null && !String.valueOf(text).isBlank()) {
+                    return String.valueOf(text).trim();
+                }
+            }
+        }
+        return null;
     }
 
     /** 贪心：从最早时刻起找第一个不冲突、且落在作息窗口内的时段 */

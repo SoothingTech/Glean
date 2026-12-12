@@ -1,7 +1,9 @@
 package com.soothingtech.glean.account.app;
 
+import com.soothingtech.glean.account.api.dto.AutoScheduleView;
 import com.soothingtech.glean.account.api.dto.ConsentUpdateResult;
 import com.soothingtech.glean.account.api.dto.ConsentView;
+import com.soothingtech.glean.account.domain.AutoScheduleMode;
 import com.soothingtech.glean.account.domain.Consent;
 import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.domain.ConsentRepository;
@@ -61,16 +63,57 @@ public class ConsentService {
                 Times.of(consent.getUpdatedAt()));
     }
 
+    /** 读取自动入程档位（缺失默认 BALANCED） */
+    @Transactional
+    public AutoScheduleView autoScheduleView(UUID userId) {
+        Consent consent = current(userId);
+        AutoScheduleMode mode = AutoScheduleMode.fromScope(consent.getScope());
+        return new AutoScheduleView(mode.name(), Times.of(consent.getUpdatedAt()));
+    }
+
+    /** 仅更新自动入程档位，不影响现有授权级别与采集白名单 */
+    @Transactional
+    public AutoScheduleView updateAutoScheduleMode(UUID userId, AutoScheduleMode mode) {
+        Consent consent = current(userId);
+        AutoScheduleMode previous = AutoScheduleMode.fromScope(consent.getScope());
+        Map<String, Object> merged = consent.getScope() == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(consent.getScope());
+        merged.put(AutoScheduleMode.SCOPE_KEY, mode.name());
+        consent.apply(consent.getLevel(), merged, false);
+        consents.save(consent);
+
+        if (previous != mode) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("fromMode", previous.name());
+            payload.put("toMode", mode.name());
+            audit.record(userId, "consent.auto_schedule", payload);
+        }
+        return new AutoScheduleView(mode.name(), Times.of(consent.getUpdatedAt()));
+    }
+
     /** 调整级别与范围。幂等键相同且载荷一致视为重放，结果一致 */
     @Transactional
     public ConsentUpdateResult update(UUID userId,
                                       ConsentLevel target,
                                       Map<String, Object> scope,
                                       String requestKey) {
-        Map<String, Object> normalized = scope == null ? Map.of() : new LinkedHashMap<>(scope);
+        Map<String, Object> normalized = scope == null ? new LinkedHashMap<>() : new LinkedHashMap<>(scope);
         idempotency.check(userId, requestKey, fingerprint(target, normalized));
 
         Consent consent = current(userId);
+        // 防覆盖：调用方（如旧版权限页）未携带 autoScheduleMode 时保留已有档位
+        if (normalized.containsKey(AutoScheduleMode.SCOPE_KEY)) {
+            Object rawMode = normalized.get(AutoScheduleMode.SCOPE_KEY);
+            if (rawMode == null || String.valueOf(rawMode).isBlank()) {
+                normalized.remove(AutoScheduleMode.SCOPE_KEY);
+            } else {
+                normalized.put(AutoScheduleMode.SCOPE_KEY, AutoScheduleMode.parse(String.valueOf(rawMode)).name());
+            }
+        } else if (consent.getScope() != null && consent.getScope().containsKey(AutoScheduleMode.SCOPE_KEY)) {
+            normalized.put(AutoScheduleMode.SCOPE_KEY, consent.getScope().get(AutoScheduleMode.SCOPE_KEY));
+        }
+
         ConsentLevel from = consent.getLevel();
         boolean lowering = target.ordinal() < from.ordinal();
 

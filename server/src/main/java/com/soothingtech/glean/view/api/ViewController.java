@@ -5,9 +5,11 @@ import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.token.AuthPrincipal;
 import com.soothingtech.glean.common.ApiResponse;
 import com.soothingtech.glean.view.api.dto.CalendarItemView;
+import com.soothingtech.glean.view.api.dto.InboxHistoryItemView;
 import com.soothingtech.glean.view.api.dto.InboxItemView;
 import com.soothingtech.glean.view.api.dto.ViewShell;
 import com.soothingtech.glean.view.app.CalendarProjector;
+import com.soothingtech.glean.view.app.InboxHistoryProjector;
 import com.soothingtech.glean.view.app.InboxProjector;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,13 +30,16 @@ import java.util.UUID;
 public class ViewController {
 
     private final InboxProjector inboxProjector;
+    private final InboxHistoryProjector inboxHistoryProjector;
     private final CalendarProjector calendarProjector;
     private final ConsentFacade consentFacade;
 
     public ViewController(InboxProjector inboxProjector,
+                          InboxHistoryProjector inboxHistoryProjector,
                           CalendarProjector calendarProjector,
                           ConsentFacade consentFacade) {
         this.inboxProjector = inboxProjector;
+        this.inboxHistoryProjector = inboxHistoryProjector;
         this.calendarProjector = calendarProjector;
         this.consentFacade = consentFacade;
     }
@@ -46,6 +51,17 @@ public class ViewController {
             @RequestParam(value = "limit", required = false) Integer limit) {
         requireReadable(principal.userId());
         return ApiResponse.ok(inboxProjector.inbox(principal.userId(), status, limit));
+    }
+
+    /** 收件箱历史记录：kind=AUTO（最近自动入程）或 HANDLED（7 天内已确认/已忽略） */
+    @GetMapping("/inbox/history")
+    public ApiResponse<ViewShell<InboxHistoryItemView>> inboxHistory(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestParam(value = "kind", required = false) String kind,
+            @RequestParam(value = "days", required = false) Integer days,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        requireReadable(principal.userId());
+        return ApiResponse.ok(inboxHistoryProjector.history(principal.userId(), kind, days, limit));
     }
 
     /** 日历投影：区间为左闭右开，时间参数为 ISO-8601 */

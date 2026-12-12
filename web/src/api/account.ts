@@ -1,6 +1,8 @@
 import { api } from './http'
 import type {
   AuditPage,
+  AutoScheduleMode,
+  AutoScheduleView,
   ConsentLevel,
   ConsentScope,
   ConsentUpdateResult,
@@ -44,6 +46,18 @@ export function updateConsent(
     url: '/consent',
     method: 'put',
     data: { level, scope, clientRequestId },
+  })
+}
+
+export function fetchAutoSchedule(): Promise<AutoScheduleView> {
+  return api<AutoScheduleView>({ url: '/consent/auto-schedule', method: 'get' })
+}
+
+export function updateAutoSchedule(mode: AutoScheduleMode): Promise<AutoScheduleView> {
+  return api<AutoScheduleView>({
+    url: '/consent/auto-schedule',
+    method: 'put',
+    data: { mode },
   })
 }
 

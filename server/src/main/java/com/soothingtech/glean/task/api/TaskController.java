@@ -129,6 +129,15 @@ public class TaskController {
         return ApiResponse.ok(writeService.undo(principal.userId(), id));
     }
 
+    /** 撤回自动入程或恢复已忽略事项至收件箱（PENDING_CONFIRM） */
+    @PostMapping("/{id}/reopen")
+    public ApiResponse<TaskDetailView> reopen(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(writeService.reopen(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
     /** 解析 If-Match：支持 3、"3"、W/"3"；无法解析返回 null（按无版本处理） */
     private static Integer parseVersion(String ifMatch) {
         if (ifMatch == null || ifMatch.isBlank()) {

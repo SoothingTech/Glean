@@ -52,4 +52,14 @@ public record PlaceMatch(
     public boolean aligned() {
         return kind == MatchKind.UNIQUE && placeId != null;
     }
+
+    /** 提取到的原始地点短语（词典未命中但正则识别出实体地点或线上平台时非空） */
+    public String rawText() {
+        Object raw = evidence.get("text");
+        if (raw == null) {
+            return null;
+        }
+        String text = String.valueOf(raw).trim();
+        return text.isEmpty() ? null : text;
+    }
 }

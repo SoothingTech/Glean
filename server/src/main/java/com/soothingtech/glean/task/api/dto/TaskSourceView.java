@@ -9,6 +9,10 @@ public record TaskSourceView(
         String text,
         OffsetDateTime capturedAt,
         String conversationId,
-        String sourceType
+        String sourceType,
+        String channelLabel,
+        String conversationName,
+        String appName,
+        String sender
 ) {
 }

@@ -31,6 +31,13 @@ public class PlanController {
         return ApiResponse.ok(service.replan(principal.userId()));
     }
 
+    /** 单条重新排程：仅调整该条方案到下一个可用空闲时段，不干扰其他日程 */
+    @PostMapping("/{id}/replan")
+    public ApiResponse<PlanView> replanOne(@AuthenticationPrincipal AuthPrincipal principal,
+                                           @PathVariable("id") java.util.UUID id) {
+        return ApiResponse.ok(service.replanSingle(principal.userId(), id));
+    }
+
     /** 改期：If-Match 携带版本号，冲突返回 E5003 */
     @PostMapping("/{id}/move")
     public ApiResponse<PlanView> move(@AuthenticationPrincipal AuthPrincipal principal,

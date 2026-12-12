@@ -52,11 +52,12 @@ public class PlaceAligner {
         try {
             dictionary = poiRepository.findByUserIdAndEnabledTrueOrderByNameAsc(userId);
         } catch (RuntimeException e) {
-            // 词典读不出来就当作没有词典，不让任务丢
-            return PlaceMatch.none();
+            // 词典读不出来仍尝试做通用地点短语抽取，不让任务丢
+            return miss(text, extractRawPhrase(text));
         }
         if (dictionary == null || dictionary.isEmpty()) {
-            return PlaceMatch.none();
+            // 用户尚未维护个人 POI 词典时，仍对常见校园地点与线上平台做规则抽取
+            return miss(text, extractRawPhrase(text));
         }
 
         // 收集全部候选命中（词条已在 Poi.matchTerms 里过滤掉单字）
@@ -158,19 +159,74 @@ public class PlaceAligner {
         return new PlaceMatch(null, null, List.of(), C_PLACE_MISS, evidence, PlaceMatch.MatchKind.MISS);
     }
 
+    /** 线上平台白名单（长词在前） */
+    private static final String ONLINE_PLATFORMS =
+            "超星学习通|中国大学MOOC|学习通|雨课堂|腾讯会议|企业微信|教务系统|教务网|智慧树|钉钉|飞书|微信群|QQ群|Zoom|Canvas";
+
+    /** 介词引导：「在/去/到/从/于/通过」+ 楼宇房间号 / 教学楼编号 / 线上平台 / 校园场馆 */
+    private static final List<java.util.regex.Pattern> PREP_PLACE_PATTERNS = List.of(
+            // 1) 楼宇 + 房间号（如：科教南楼206教室、信息楼114、综合楼B302机房）
+            java.util.regex.Pattern.compile(
+                    "(?:去|到|在|从|于)([\\u4e00-\\u9fa5]{1,10}(?:教学楼|实验楼|办公楼|科研楼|综合楼|楼|馆|斋|苑|园|大厦|中心)"
+                            + "[A-Za-z]?[-—]?\\d{2,4}(?:室|教室|会议室|实验室|机房|报告厅)?)"),
+            // 2) 教学楼简称编号（如：教三-201、教3-105教室、第一教学楼302）
+            java.util.regex.Pattern.compile(
+                    "(?:去|到|在|从|于)((?:第?[一二三四五六七八九十1-9]教学楼|教[一二三四五六七八九十1-9])"
+                            + "[-—]?[A-Za-z]?\\d{2,4}(?:室|教室|会议室|实验室|机房)?)"),
+            // 3) 线上教学/会议平台（如：在学习通、在腾讯会议）
+            java.util.regex.Pattern.compile(
+                    "(?:在|去|到|上|于|通过)(" + ONLINE_PLATFORMS + ")"),
+            // 4) 常见校园场馆/地点（如：去图书馆、去菜鸟驿站、在学生活动中心、去校医院）
+            java.util.regex.Pattern.compile(
+                    "(?:去|到|在|从|于)([\\u4e00-\\u9fa5A-Za-z0-9]{1,10}"
+                            + "(?:菜鸟驿站|驿站|快递柜|丰巢|图书馆|实验室|会议室|教研室|办公室|活动中心|服务中心"
+                            + "|体育馆|游泳馆|操场|田径场|校医院|医务室|食堂|超市|礼堂|报告厅"
+                            + "|楼|馆|中心|门|室|厅|站|苑|园))")
+    );
+
+    /** 无介词引导的高精度独立地点（教学楼编号、楼宇+房间号、线上平台、标志性校园设施） */
+    private static final List<java.util.regex.Pattern> STANDALONE_PLACE_PATTERNS = List.of(
+            java.util.regex.Pattern.compile(
+                    "((?:第?[一二三四五六七八九十1-9]教学楼|教[一二三四五六七八九十1-9])"
+                            + "[-—]?[A-Za-z]?\\d{2,4}(?:室|教室|会议室|实验室|机房)?)"),
+            java.util.regex.Pattern.compile(
+                    "([\\u4e00-\\u9fa5]{2,8}(?:教学楼|实验楼|科研楼|综合楼|楼)[A-Za-z]?[-—]?\\d{2,4}"
+                            + "(?:室|教室|会议室|实验室|机房|报告厅)?)"),
+            java.util.regex.Pattern.compile("(" + ONLINE_PLATFORMS + ")"),
+            java.util.regex.Pattern.compile("(菜鸟驿站|校医院|大学生活动中心|学生活动中心)")
+    );
+
     /**
-     * 词典没命中时，把地点短语按常见句式原样抠出来：
-     * 「去/到/在/从 + 地点」或「地点 + 取/拿/还/交」。
-     * 抠不出就返回 null（宁可不填，也不瞎猜）。
+     * 词典没命中时，把常见校园实体地点与线上平台按句式抠出来：
+     * 优先匹配介词引导短语，再匹配高精度独立地点；抠不出返回 null（宁可不填，也不瞎猜）。
      */
     static String extractRawPhrase(String text) {
-        java.util.regex.Matcher afterPrep = java.util.regex.Pattern
-                .compile("(?:去|到|在|从)([\\u4e00-\\u9fa5A-Za-z0-9]{2,12}(?:驿站|楼|馆|中心|食堂|超市|门|室|厅|馆|站|苑|园))")
-                .matcher(text);
-        if (afterPrep.find()) {
-            return afterPrep.group(1);
+        if (text == null || text.isBlank()) {
+            return null;
+        }
+        for (java.util.regex.Pattern pattern : PREP_PLACE_PATTERNS) {
+            java.util.regex.Matcher m = pattern.matcher(text);
+            if (m.find()) {
+                return cleanCapturedPlace(m.group(1));
+            }
+        }
+        for (java.util.regex.Pattern pattern : STANDALONE_PLACE_PATTERNS) {
+            java.util.regex.Matcher m = pattern.matcher(text);
+            if (m.find()) {
+                return cleanCapturedPlace(m.group(1));
+            }
         }
         return null;
+    }
+
+    /** 剥离可能粘在前面的时间/动作尾字（如「今天在」「下午去」已由介词切开，再防「明天图书馆」之类无介词粘连） */
+    private static String cleanCapturedPlace(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String cleaned = raw.trim()
+                .replaceFirst("^(?:今天|明天|后天|今晚|明晚|明早|上午|中午|下午|晚上)", "");
+        return cleaned.length() >= 2 ? cleaned : null;
     }
 
     static EvidenceSpan spanOf(String text, String phrase) {

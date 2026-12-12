@@ -44,6 +44,9 @@ public class TaskWriteService {
     /** 撤销时间窗（5.7.3.4：5 分钟内有效） */
     private static final Duration UNDO_WINDOW = Duration.ofMinutes(5);
     private static final int TITLE_MAX = 60;
+    private static final int SENDER_LABEL_MAX = 64;
+    private static final int PLACE_TEXT_MAX = 120;
+    private static final int NOTE_MAX = 500;
 
     private final TaskRepository taskRepository;
     private final TaskRevisionRepository revisionRepository;
@@ -81,6 +84,24 @@ public class TaskWriteService {
         checkVersion(task, expectedVersion);
         Map<String, Object> before = snapshot(task);
 
+        if (request.clear() != null) {
+            for (String field : request.clear()) {
+                if (field == null) {
+                    continue;
+                }
+                switch (field.trim()) {
+                    case "windowStart" -> task.setWindowStart(null);
+                    case "windowEnd" -> task.setWindowEnd(null);
+                    case "deadline" -> task.setDeadline(null);
+                    case "senderLabel" -> task.setSenderLabel(null);
+                    case "placeText" -> task.setPlaceText(null);
+                    case "note" -> task.setNote(null);
+                    default -> {
+                        // 忽略未知清空字段，避免向前兼容问题
+                    }
+                }
+            }
+        }
         if (request.title() != null) {
             String title = request.title().trim();
             if (title.isEmpty() || title.length() > TITLE_MAX) {
@@ -103,6 +124,30 @@ public class TaskWriteService {
         }
         if (request.placeId() != null) {
             task.setPlaceId(request.placeId());
+        }
+        if (request.senderLabel() != null) {
+            String val = request.senderLabel().trim();
+            if (val.length() > SENDER_LABEL_MAX) {
+                throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400,
+                        "发件人身份长度不能超过 " + SENDER_LABEL_MAX);
+            }
+            task.setSenderLabel(val.isEmpty() ? null : val);
+        }
+        if (request.placeText() != null) {
+            String val = request.placeText().trim();
+            if (val.length() > PLACE_TEXT_MAX) {
+                throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400,
+                        "地点长度不能超过 " + PLACE_TEXT_MAX);
+            }
+            task.setPlaceText(val.isEmpty() ? null : val);
+        }
+        if (request.note() != null) {
+            String val = request.note().trim();
+            if (val.length() > NOTE_MAX) {
+                throw new BizException(ErrorCodes.TASK_VALIDATION_FAILED, 400,
+                        "备注长度不能超过 " + NOTE_MAX);
+            }
+            task.setNote(val.isEmpty() ? null : val);
         }
 
         ensureWindowOrder(task);
@@ -129,6 +174,37 @@ public class TaskWriteService {
     public TaskDetailView cancel(UUID userId, UUID taskId, Integer expectedVersion) {
         return transition(userId, taskId, expectedVersion, TaskStatus.CANCELLED,
                 TaskRevision.ACTION_CANCELLED);
+    }
+
+    /**
+     * 撤回至收件箱 / 恢复已忽略事项：CONFIRMED / SCHEDULED / CANCELLED → PENDING_CONFIRM。
+     * 属于受控回滚，不经正向状态机表；若原状态已入程，同步发布 TaskClosed 释放排程与提醒。
+     */
+    @Transactional
+    public TaskDetailView reopen(UUID userId, UUID taskId, Integer expectedVersion) {
+        requireWritable(userId);
+        Task task = load(userId, taskId);
+        checkVersion(task, expectedVersion);
+
+        TaskStatus current = task.getStatus();
+        if (current == TaskStatus.PENDING_CONFIRM) {
+            return queryService.detail(userId, taskId);
+        }
+        if (current != TaskStatus.CONFIRMED
+                && current != TaskStatus.SCHEDULED
+                && current != TaskStatus.CANCELLED) {
+            throw new BizException(ErrorCodes.TASK_ILLEGAL_TRANSITION, 409,
+                    "当前状态（" + current.label() + "）不支持撤回或恢复至收件箱");
+        }
+
+        Map<String, Object> before = snapshot(task);
+        task.restoreStatus(TaskStatus.PENDING_CONFIRM);
+        Task saved = taskRepository.saveAndFlush(task);
+        record(saved, TaskRevision.ACTION_REOPENED, before);
+        if (current == TaskStatus.CONFIRMED || current == TaskStatus.SCHEDULED) {
+            publishTaskClosedAfterCommit(userId, taskId, TaskStatus.PENDING_CONFIRM);
+        }
+        return queryService.detail(userId, taskId);
     }
 
     /**
@@ -270,6 +346,9 @@ public class TaskWriteService {
         map.put("windowStart", task.getWindowStart() == null ? null : task.getWindowStart().toString());
         map.put("windowEnd", task.getWindowEnd() == null ? null : task.getWindowEnd().toString());
         map.put("deadline", task.getDeadline() == null ? null : task.getDeadline().toString());
+        map.put("senderLabel", task.getSenderLabel());
+        map.put("placeText", task.getPlaceText());
+        map.put("note", task.getNote());
         return map;
     }
 

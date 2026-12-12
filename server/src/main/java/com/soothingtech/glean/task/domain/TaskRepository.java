@@ -30,4 +30,8 @@ public interface TaskRepository extends JpaRepository<Task, UUID>, JpaSpecificat
 
     /** 导出用：按用户取最近任务 */
     List<Task> findByUserIdOrderByCreatedAtDesc(UUID userId, Pageable pageable);
+
+    /** 分流近似冲突检查：取同用户已确认/已排程的活跃任务（不反向依赖 plan 模块） */
+    List<Task> findByUserIdAndStatusInOrderByCreatedAtDesc(
+            UUID userId, java.util.Collection<TaskStatus> statuses, Pageable pageable);
 }

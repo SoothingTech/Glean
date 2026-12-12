@@ -72,7 +72,21 @@ async function signOut() {
           :class="{ 'is-active': route.name === item.name }"
         >
           <svg
-            v-if="item.name === 'ingest'"
+            v-if="item.name === 'calendar'"
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="17" rx="3" />
+            <path d="M8 2v4M16 2v4M3 10h18" />
+          </svg>
+          <svg
+            v-else-if="item.name === 'ingest'"
             class="nav__icon"
             viewBox="0 0 24 24"
             fill="none"
@@ -146,7 +160,7 @@ async function signOut() {
     </aside>
 
     <main class="shell__main">
-      <div class="shell__content">
+      <div class="shell__content" :class="{ 'shell__content--wide': route.name === 'calendar' }">
         <RouterView />
       </div>
     </main>

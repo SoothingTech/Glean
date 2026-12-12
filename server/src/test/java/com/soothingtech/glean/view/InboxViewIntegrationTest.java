@@ -21,6 +21,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -120,6 +121,61 @@ class InboxViewIntegrationTest {
                     "SELECT status, version, updated_at FROM task WHERE id = ?", taskId);
             assertThat(after).isEqualTo(before);
         } finally {
+            cleanup(taskId, fragmentId);
+        }
+    }
+
+    @Test
+    void inboxExposesEnrichedFieldsAndPatchSupportsInlineQuickFix() throws Exception {
+        Session session = newSession();
+        UUID fragmentId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO message_fragment (id, user_id, source_id, conversation_id, sender_id, text, fingerprint, prefiltered, truncated, metadata, captured_at, created_at) "
+                        + "VALUES (?, ?, 'QQ', 'grp-1001', '软工2班班长', '今晚提交实验报告', ?, true, false, '{\"conversationName\":\"软工2班通知群\"}'::jsonb, now(), now())",
+                fragmentId, session.userId(), "fp:v1:" + UUID.randomUUID().toString().replace("-", ""));
+        UUID taskId = seedTask(session.userId(), fragmentId, "提交实验报告", "PENDING_CONFIRM");
+        try {
+            // 1. 初始投影透出发件人、来源渠道、中文类型标签与推导的拦截原因
+            JsonNode item = inbox(session.accessToken(), null).path("items").get(0);
+            assertThat(item.path("typeLabel").asString()).isEqualTo("取件");
+            assertThat(item.path("sender").asString()).isEqualTo("软工2班班长");
+            assertThat(item.path("source").path("sourceType").asString()).isEqualTo("QQ");
+            assertThat(item.path("source").path("conversation").asString()).isEqualTo("软工2班通知群");
+            assertThat(item.path("reasons").toString()).contains("TIME_MISSING");
+
+            // 2. 内联补全：填写发件人身份、地点、备注、截止时间
+            mockMvc.perform(patch("/api/v1/tasks/" + taskId)
+                            .header("Authorization", "Bearer " + session.accessToken())
+                            .header("If-Match", "0")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"senderLabel\":\"助教\",\"placeText\":\"教三-201\",\"note\":\"带学生证\","
+                                    + "\"deadline\":\"2026-12-20T23:59:00+08:00\"}"))
+                    .andExpect(status().isOk());
+
+            JsonNode updated = inbox(session.accessToken(), null).path("items").get(0);
+            assertThat(updated.path("senderLabel").asString()).isEqualTo("助教");
+            assertThat(updated.path("placeText").asString()).isEqualTo("教三-201");
+            assertThat(updated.path("note").asString()).isEqualTo("带学生证");
+            assertThat(updated.path("deadline").asString()).contains("2026-12-20");
+
+            // 3. 形态切换（截止任务 -> 日程）：通过 clear 清空 deadline 并写入 windowStart/windowEnd
+            int ver = updated.path("version").asInt();
+            mockMvc.perform(patch("/api/v1/tasks/" + taskId)
+                            .header("Authorization", "Bearer " + session.accessToken())
+                            .header("If-Match", String.valueOf(ver))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"windowStart\":\"2026-12-20T14:00:00+08:00\","
+                                    + "\"windowEnd\":\"2026-12-20T15:00:00+08:00\","
+                                    + "\"clear\":[\"deadline\",\"note\"]}"))
+                    .andExpect(status().isOk());
+
+            JsonNode switched = inbox(session.accessToken(), null).path("items").get(0);
+            assertThat(switched.path("deadline").isNull()).isTrue();
+            assertThat(switched.path("note").isNull()).isTrue();
+            assertThat(switched.path("windowStart").asString()).contains("2026-12-20");
+            assertThat(switched.path("windowEnd").asString()).contains("2026-12-20");
+        } finally {
+            jdbcTemplate.update("DELETE FROM task_revision WHERE task_id = ?", taskId);
             cleanup(taskId, fragmentId);
         }
     }
