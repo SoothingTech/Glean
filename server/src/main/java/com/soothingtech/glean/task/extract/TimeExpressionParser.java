@@ -134,6 +134,16 @@ public class TimeExpressionParser {
         }
 
         LocalDate day = date != null ? date.date() : today;
+        // 「今晚」「明晚」只有日期、没有具体时刻时，给出一个晚间窗口，而不是整天
+        if (clock == null && date != null && isNightDayWord(date.raw())) {
+            OffsetDateTime nightStart = Times.of(day.atTime(18, 0).atZone(Times.ZONE).toOffsetDateTime());
+            OffsetDateTime nightEnd = Times.of(day.atTime(23, 0).atZone(Times.ZONE).toOffsetDateTime());
+            EvidenceSpan span = spanOf(text, date.raw());
+            if (hasDeadlineWord(text, date, null)) {
+                return new TimeRange(null, null, nightEnd, TimePrecision.RANGE, span, date.raw());
+            }
+            return new TimeRange(nightStart, nightEnd, null, TimePrecision.RANGE, span, date.raw());
+        }
         // 「今晚」「明晚」这类虽然命中相对日，但时刻要按夜晚语义处理
         OffsetDateTime start;
         OffsetDateTime end;
@@ -232,6 +242,10 @@ public class TimeExpressionParser {
             return "night";
         }
         return null;
+    }
+
+    private static boolean isNightDayWord(String raw) {
+        return "今晚".equals(raw) || "明晚".equals(raw) || "昨晚".equals(raw);
     }
 
     // ------------------------------------------------------------------ 时刻候选

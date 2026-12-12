@@ -5,6 +5,7 @@ import com.soothingtech.glean.account.domain.ConsentLevel;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.ingest.facade.MessageFragment;
 import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
+import com.soothingtech.glean.task.ai.AiPreviewStore;
 import com.soothingtech.glean.task.domain.Task;
 import com.soothingtech.glean.task.domain.TaskRepository;
 import com.soothingtech.glean.task.domain.TaskRevision;
@@ -14,10 +15,13 @@ import com.soothingtech.glean.task.domain.TaskType;
 import com.soothingtech.glean.task.config.ExtractionProperties;
 import com.soothingtech.glean.task.extract.Draft;
 import com.soothingtech.glean.task.extract.ExtractionGateway;
+import com.soothingtech.glean.task.extract.ExtractionRequest;
 import com.soothingtech.glean.task.extract.ExtractionMerger;
 import com.soothingtech.glean.task.extract.EvidenceOutOfRangeException;
 import com.soothingtech.glean.task.extract.EvidenceSpan;
+import com.soothingtech.glean.task.extract.PlaceMatch;
 import com.soothingtech.glean.task.extract.RuleExtractor;
+import com.soothingtech.glean.task.extract.TimePrecision;
 import com.soothingtech.glean.task.config.TriageProperties;
 import com.soothingtech.glean.task.triage.ConfidenceCalculator;
 import com.soothingtech.glean.task.triage.TriagePolicy;
@@ -28,7 +32,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -72,6 +78,8 @@ public class TaskSkeletonService {
     private final TriageProperties triageProperties;
     /** P6：多渠道重复消息合并挂载 */
     private final TaskMergeService taskMergeService;
+    /** AI 处理预览缓存：提交时优先复用，避免二次调用模型 */
+    private final AiPreviewStore aiPreviewStore;
 
 public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
@@ -82,7 +90,8 @@ public TaskSkeletonService(TaskRepository taskRepository,
                                ExtractionProperties extractionProperties,
                                TriagePolicy triagePolicy,
                                TriageProperties triageProperties,
-                               TaskMergeService taskMergeService) 
+                               TaskMergeService taskMergeService,
+                               AiPreviewStore aiPreviewStore) 
 {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
@@ -94,6 +103,7 @@ public TaskSkeletonService(TaskRepository taskRepository,
         this.triagePolicy = triagePolicy;
         this.triageProperties = triageProperties;
         this.taskMergeService = taskMergeService;
+        this.aiPreviewStore = aiPreviewStore;
 }
 
     /**
@@ -133,14 +143,35 @@ public TaskSkeletonService(TaskRepository taskRepository,
         // 时间以消息捕获时间为基准，而不是 now()：补投的旧消息也要算对（#31）
         java.time.OffsetDateTime basis = fragment.get().capturedAt() != null
                 ? fragment.get().capturedAt() : capturedAt;
-        ExtractionOutcome outcome = extractSafely(originText, basis, userId, messageId, fingerprintForLog);
-        Draft draft = outcome.draft();
+        ExtractionRequest modelRequest = new ExtractionRequest(
+                truncateForModel(originText, extractionProperties.getMaxInputChars()), basis, userId);
+        Optional<AiPreviewStore.PreviewResult> previewDraft = previewDraft(userId, fragment.get(), originText);
+        // 规则初筛未命中的消息：只有大模型启用或已有 AI 预览时才继续建任务
+        if (!fragment.get().prefiltered() && previewDraft.isEmpty()
+                && !extractionGateway.isEnabled(modelRequest)) {
+            log.debug("规则未命中且大模型未启用，跳过建任务 messageId={}", messageId);
+            return false;
+        }
+        ExtractionOutcome outcome = previewDraft
+                .map(preview -> new ExtractionOutcome(preview.draft(), preview.modelUsed(), true))
+                .orElseGet(() -> extractSafely(originText, basis, userId, messageId, fingerprintForLog));
+        Map<String, Object> override = previewOverride(fragment.get());
+        Draft draft = applyOverride(outcome.draft(), override);
+        // 规则未命中时，只有模型/预览/人工修改真的产出了可用任务字段才落库
+        if (!fragment.get().prefiltered() && !hasUsefulDraft(draft)) {
+            log.debug("规则未命中且没有可用抽取结果，跳过建任务 messageId={}", messageId);
+            return false;
+        }
         mergeEvidence(evidence, draft);
         // #35：提示词版本与是否用到模型随证据落库，便于换词后回归对比
         Map<String, Object> trace = new LinkedHashMap<>();
         trace.put("rule", "rule/v1");
-        trace.put("prompt", extractionGateway.promptVersion());
+        trace.put("prompt", extractionGateway.promptVersion(
+                new ExtractionRequest(truncateForModel(originText, extractionProperties.getMaxInputChars()),
+                        basis, userId)));
         trace.put("modelUsed", outcome.modelUsed());
+        trace.put("previewUsed", outcome.previewUsed());
+        trace.put("overrideUsed", !override.isEmpty());
         evidence.put("extractTrace", trace);
         TaskType type = draft.hasType() ? draft.type() : TaskType.APPOINTMENT;
         String title = draft.hasTitle() ? draft.title() : FALLBACK_TITLE;
@@ -249,38 +280,149 @@ public TaskSkeletonService(TaskRepository taskRepository,
         } catch (EvidenceOutOfRangeException e) {
             // B4：只记 messageId + fingerprint，绝不出现原文或原文片段
             log.warn("抽取证据区间越界，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
-            return new ExtractionOutcome(Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of()), false);
+            return new ExtractionOutcome(Draft.degraded("EVIDENCE_OUT_OF_RANGE", Map.of()), false, false);
         } catch (RuntimeException e) {
             log.warn("抽取失败，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
-            return new ExtractionOutcome(Draft.degraded("EXTRACT_FAILED", Map.of()), false);
+            return new ExtractionOutcome(Draft.degraded("EXTRACT_FAILED", Map.of()), false, false);
         }
 
-        if (!extractionProperties.isEnabled()) {
-            return new ExtractionOutcome(rule, false);
+        ExtractionRequest modelRequest = new ExtractionRequest(
+                truncateForModel(originText, extractionProperties.getMaxInputChars()),
+                capturedAt, userId);
+        if (!extractionGateway.isEnabled(modelRequest)) {
+            return new ExtractionOutcome(rule, false, false);
         }
         try {
-            java.util.Optional<Draft> model = extractionGateway.extract(
-                    truncateForModel(originText, extractionProperties.getMaxInputChars()));
+            java.util.Optional<Draft> model = extractionGateway.extract(modelRequest);
             if (model.isEmpty()) {
-                return new ExtractionOutcome(rule, false);
+                return new ExtractionOutcome(rule, false, false);
             }
-            return new ExtractionOutcome(ExtractionMerger.merge(rule, model.get()), true);
+            return new ExtractionOutcome(ExtractionMerger.merge(rule, model.get()), true, false);
         } catch (RuntimeException e) {
             // 模型不可用不能让任务丢失：退回规则结果
             log.warn("模型抽取失败，退回规则结果 messageId={} fingerprint={}", messageId, fingerprint, e);
-            return new ExtractionOutcome(rule, false);
+            return new ExtractionOutcome(rule, false, false);
         }
+    }
+
+    /** 规则未命中的消息是否已经产出足以建任务的内容 */
+    private static boolean hasUsefulDraft(Draft draft) {
+        return draft != null && (draft.hasType() || draft.hasTitle() || draft.hasTime()
+                || draft.placeId() != null
+                || (draft.placeMatch() != null && draft.placeMatch().rawText() != null));
+    }
+
+    /** 用户在「AI处理结果」里手工修改的字段；存在时覆盖预览/模型/规则结果 */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> previewOverride(MessageFragment fragment) {
+        if (fragment.metadata() == null) {
+            return Map.of();
+        }
+        Object raw = fragment.metadata().get("aiPreviewOverride");
+        if (!(raw instanceof Map<?, ?> map) || map.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Object> override = new LinkedHashMap<>();
+        ((Map<Object, Object>) map).forEach((key, value) -> {
+            if (key != null) {
+                override.put(String.valueOf(key), value);
+            }
+        });
+        return override;
+    }
+
+    private static Draft applyOverride(Draft draft, Map<String, Object> override) {
+        if (override == null || override.isEmpty()) {
+            return draft;
+        }
+        String title = override.containsKey("title") ? textValue(override.get("title")) : draft.title();
+        TaskType type = draft.type();
+        if (override.containsKey("type")) {
+            String raw = textValue(override.get("type"));
+            TaskType parsed = TaskType.fromCode(raw);
+            if (parsed == null) {
+                parsed = TaskType.fromDbValue(raw);
+            }
+            type = parsed;
+        }
+        OffsetDateTime windowStart = override.containsKey("windowStart")
+                ? parseTime(override.get("windowStart")) : draft.windowStart();
+        OffsetDateTime windowEnd = override.containsKey("windowEnd")
+                ? parseTime(override.get("windowEnd")) : draft.windowEnd();
+        OffsetDateTime deadline = override.containsKey("deadline")
+                ? parseTime(override.get("deadline")) : draft.deadline();
+        TimePrecision precision = override.containsKey("timePrecision")
+                ? TimePrecision.fromCode(textValue(override.get("timePrecision")))
+                : draft.timePrecision();
+
+        UUID placeId = draft.placeId();
+        String placeName = draft.placeName();
+        PlaceMatch placeMatch = draft.placeMatch();
+        if (override.containsKey("place")) {
+            String placeText = textValue(override.get("place"));
+            placeId = null;
+            placeName = null;
+            if (placeText == null) {
+                placeMatch = PlaceMatch.none();
+            } else {
+                double confidence = draft.confidenceParts().getOrDefault("c_place", 0.0);
+                placeMatch = new PlaceMatch(null, null, List.of(), confidence,
+                        Map.<String, Object>of("text", placeText), PlaceMatch.MatchKind.MISS);
+            }
+        }
+
+        String degradedReason = type != null && title != null && !title.isBlank()
+                ? null : draft.degradedReason();
+        return new Draft(type, title, draft.evidence(), draft.confidenceParts(), degradedReason,
+                draft.typeEvidenceMissing(), windowStart, windowEnd, deadline, precision,
+                placeId, placeName, placeMatch);
+    }
+
+    private static String textValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        String text = String.valueOf(value).trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static OffsetDateTime parseTime(Object value) {
+        String raw = textValue(value);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return com.soothingtech.glean.common.Times.of(OffsetDateTime.parse(raw));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 提交时取回「AI处理」缓存；文本不一致或过期时返回 empty，走原来的抽取逻辑 */
+    private Optional<AiPreviewStore.PreviewResult> previewDraft(UUID userId, MessageFragment fragment, String text) {
+        if (fragment.metadata() == null) {
+            return Optional.empty();
+        }
+        Object raw = fragment.metadata().get("aiPreviewId");
+        if (raw == null || String.valueOf(raw).isBlank()) {
+            return Optional.empty();
+        }
+        return aiPreviewStore.get(userId, String.valueOf(raw).trim(), text);
     }
 
     private static String truncateForModel(String text, int maxChars) {
         if (text == null) {
             return "";
         }
-        return text.length() <= maxChars ? text : text.substring(0, maxChars);
+        int codePoints = text.codePointCount(0, text.length());
+        if (codePoints <= maxChars) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, Math.max(1, maxChars)));
     }
 
-    /** 抽取结果 + 是否用到了模型（用于证据里的 extractTrace） */
-    private record ExtractionOutcome(Draft draft, boolean modelUsed) {
+    /** 抽取结果 + 是否用到模型 + 是否复用了 AI 处理预览 */
+    private record ExtractionOutcome(Draft draft, boolean modelUsed, boolean previewUsed) {
     }
 
     /** 把抽取结果写进 task.evidence（jsonb）：字段级区间 + 降级标记 + 分项置信度 */

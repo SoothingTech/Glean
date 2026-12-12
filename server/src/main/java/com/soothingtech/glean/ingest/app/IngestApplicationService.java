@@ -183,6 +183,8 @@ public class IngestApplicationService {
                                            List<MultipartFile> files,
                                            boolean saveAttachment,
                                            String ocrOverridesJson,
+                                           String aiPreviewId,
+                                           Map<String, Object> aiPreviewOverride,
                                            String idempotencyKey) {
         rateLimiter.check(userId);
         consentFacade.atLeast(userId, ConsentLevel.L1);
@@ -219,7 +221,8 @@ public class IngestApplicationService {
                 throw new BizException(ErrorCodes.BAD_REQUEST, 400, "请输入要识别的文本或上传截图");
             }
             IngestResult single = executeSingleManual(
-                    userId, safeChannel, conversationId, senderId, safeText, null, capturedAt, Map.of());
+                    userId, safeChannel, conversationId, senderId, safeText, null, capturedAt,
+                    previewAttrs(aiPreviewId, aiPreviewOverride));
             return ManualIngestResult.single(single);
         }
 
@@ -234,6 +237,7 @@ public class IngestApplicationService {
             attrs.put("channel", safeChannel);
             attrs.put("attachmentFilename", file.getOriginalFilename());
             attrs.put("attachmentPersisted", attachmentKey != null);
+            putPreview(attrs, aiPreviewId, aiPreviewOverride);
             try {
                 IngestResult single = executeSingleManual(
                         userId, safeChannel, conversationId, senderId, safeText, attachmentKey, capturedAt, attrs);
@@ -334,6 +338,7 @@ public class IngestApplicationService {
                 attrs.put("conversationName", effConversation);
             }
             attrs.put("ocrRecognized", merged != null ? merged.recognized() : !isImageOnly);
+            putPreview(attrs, aiPreviewId, aiPreviewOverride);
 
             IngestResult single = executeSingleManual(
                     userId,
@@ -390,6 +395,25 @@ public class IngestApplicationService {
             });
         } catch (RuntimeException e) {
             return List.of();
+        }
+    }
+
+    private static Map<String, Object> previewAttrs(String aiPreviewId, Map<String, Object> aiPreviewOverride) {
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        putPreview(attrs, aiPreviewId, aiPreviewOverride);
+        return attrs;
+    }
+
+    private static void putPreview(Map<String, Object> attrs, String aiPreviewId,
+                                   Map<String, Object> aiPreviewOverride) {
+        if (attrs == null) {
+            return;
+        }
+        if (aiPreviewId != null && !aiPreviewId.isBlank()) {
+            attrs.put("aiPreviewId", aiPreviewId.trim());
+        }
+        if (aiPreviewOverride != null && !aiPreviewOverride.isEmpty()) {
+            attrs.put("aiPreviewOverride", aiPreviewOverride);
         }
     }
 

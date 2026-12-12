@@ -93,7 +93,9 @@ class DuplicateTaskConcurrencyTest {
                         .header("Authorization", "Bearer " + token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "text", "并发重复投递测试 " + phone, "channel", "TEXT"))))
+                                // 用能命中规则初筛的文本：非初筛消息在大模型关闭时会被 TaskSkeletonService 跳过，
+                                // 本用例要测的是并发撞唯一索引的路径。
+                                "text", "明天下午三点前取快递 " + phone, "channel", "TEXT"))))
                 .andExpect(status().isOk()).andReturn();
         UUID messageId = UUID.fromString(objectMapper.readTree(manual.getResponse().getContentAsString())
                 .path("data").path("messageId").asString());
@@ -111,7 +113,7 @@ class DuplicateTaskConcurrencyTest {
                     start.await();
                     try {
                         return skeletonService.createSkeleton(userId, messageId, "MANUAL",
-                                "并发重复投递测试", "fp:" + messageId, null);
+                                "明天下午三点前取快递", "fp:" + messageId, null);
                     } catch (DuplicateTaskException e) {
                         // 预期内：唯一索引拦下并发重复，属于"重复，忽略"
                         uniqueHit.incrementAndGet();

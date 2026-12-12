@@ -53,6 +53,25 @@ class ExtractionMergerTest {
         assertThat(merged.type()).isEqualTo(TaskType.PAYMENT);
         assertThat(merged.title()).isEqualTo("模型标题");
         assertThat(merged.degradedReason()).isNull();
+        // 规则降级时用 0.0 标记“没产出”，不能覆盖模型补出的字段置信度
+        assertThat(merged.confidenceParts()).containsEntry("c_type", 0.6)
+                .containsEntry("c_time", 0.8)
+                .doesNotContainKey("c_title");
+    }
+
+    @Test
+    void modelPlaceSurvivesWhenRuleHasNoPlace() {
+        Draft rule = Draft.degraded("LEXICON_MISS", Map.of());
+        PlaceMatch modelPlace = new PlaceMatch(null, null, java.util.List.of(), 0.7,
+                Map.of("text", "学习通"), PlaceMatch.MatchKind.MISS);
+        Draft model = new Draft(TaskType.APPOINTMENT, "提交实验报告", Map.of(),
+                Map.of("c_type", 0.9, "c_title", 0.9, "c_place", 0.7),
+                null, false, null, null, null, TimePrecision.UNKNOWN, null, null, modelPlace);
+
+        Draft merged = ExtractionMerger.merge(rule, model);
+
+        assertThat(merged.placeMatch().rawText()).isEqualTo("学习通");
+        assertThat(merged.confidenceParts()).containsEntry("c_place", 0.7);
     }
 
     @Test
