@@ -19,6 +19,7 @@ import {
   listRetries,
   loginQqOfficial,
   logoutQqOfficial,
+  previewAiExtraction,
   previewPrefilter,
   reconnectQqOfficial,
   retryIngest,
@@ -26,13 +27,17 @@ import {
   updateIngestSourceStatus,
 } from '@/api/ingest'
 import { notifyError } from '@/api/http'
+import { fetchLlmConfig } from '@/api/llm'
 import FragmentGallery from '@/components/FragmentGallery.vue'
 import { CONSENT_LEVEL_LABELS, SOURCE_TYPE_META } from '@/constants/enums'
 import { useAuthStore } from '@/stores/auth'
 import { useClientConfigStore } from '@/stores/clientConfig'
 import { copyToClipboard, formatDateTime } from '@/utils/format'
+import { TASK_TYPE_OPTIONS } from '@/utils/inboxLabels'
 import { isImageFragment } from '@/utils/attachments'
 import type {
+  AiPreviewOverride,
+  AiPreviewResult,
   BatchIngestResult,
   ConsentLevel,
   ExternalStatusView,
@@ -184,13 +189,37 @@ const fragmentCursor = ref<string | null>(null)
 const loadingFragments = ref(true)
 const loadingMoreFragments = ref(false)
 const filterSource = ref<SourceType | ''>('')
-/** 默认只展示进入待办流的片段，已过滤（闲聊/非待办）默认隐藏 */
+/** 默认只展示进入待办流的片段，规则未命中的片段默认隐藏 */
 const filterPrefiltered = ref<boolean | ''>(true)
 const expandedFingerprints = ref<Record<string, boolean>>({})
 
 const lastResult = ref<ManualIngestResult | IngestResult | null>(null)
 const lastBatchResult = ref<BatchIngestResult | null>(null)
 const prefilterPreview = ref<PrefilterPreviewResult | null>(null)
+
+/** AI 处理：大模型启用时按钮先走同步预览，确认后再提交采集 */
+const aiAvailable = ref(false)
+const aiProcessing = ref(false)
+const aiProcessed = ref(false)
+const aiPreview = ref<AiPreviewResult | null>(null)
+let aiPreviewSeq = 0
+const AI_TIME_PRECISIONS = [
+  { code: 'MINUTE', name: '分钟' },
+  { code: 'HOUR', name: '小时' },
+  { code: 'DAY', name: '天' },
+  { code: 'RANGE', name: '区间' },
+  { code: 'UNKNOWN', name: '待定' },
+] as const
+/** AI 预览结果的可编辑副本；提交时作为 aiPreviewOverride 覆盖后台结果 */
+const aiEdit = reactive({
+  title: '',
+  type: '',
+  windowStart: null as Date | null,
+  windowEnd: null as Date | null,
+  deadline: null as Date | null,
+  timePrecision: 'UNKNOWN',
+  place: '',
+})
 
 // 手动投递表单（按 channel 隔离各子模块）
 const manualForm = reactive({
@@ -217,6 +246,8 @@ const audioInputRef = ref<HTMLInputElement | null>(null)
 const analyzingImages = ref(false)
 const transcribingAudio = ref(false)
 const submittingManual = ref(false)
+/** “提交信息”按钮自己的 loading，避免和 AI 按钮同时转圈 */
+const submittingDirect = ref(false)
 const speechSupported =
   typeof window !== 'undefined' &&
   ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
@@ -494,6 +525,90 @@ const isMergedOcrComplete = computed(
   () => uploadedImages.value.length > 0 && !analyzingImages.value && mergedMissingFields.value.length === 0,
 )
 
+const aiButtonLabel = computed(() => {
+  if (aiProcessing.value) return 'AI处理中…'
+  return aiProcessed.value ? '提交采集' : 'AI处理'
+})
+
+const manualActionHint = computed(() => {
+  if (aiAvailable.value) {
+    return aiProcessed.value
+      ? 'AI 已处理，确认内容无误后提交采集'
+      : '先由大模型提取时间、地点与任务，处理完成后再提交采集'
+  }
+  return manualForm.channel === 'OCR'
+    ? '同一次上传的全部截图将合并为一条内容提交；5 分钟内重复内容自动去重'
+    : '同一发送者在 5 分钟内重复提交相似文本会自动去重，避免刷屏'
+})
+
+function asDate(value: string | null): Date | null {
+  if (!value) return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+function applyAiPreview(result: AiPreviewResult) {
+  aiPreview.value = result
+  aiEdit.title = result.title ?? ''
+  aiEdit.type = result.type ?? ''
+  aiEdit.windowStart = asDate(result.windowStart)
+  aiEdit.windowEnd = asDate(result.windowEnd)
+  aiEdit.deadline = asDate(result.deadline)
+  aiEdit.timePrecision = result.timePrecision || 'UNKNOWN'
+  aiEdit.place = result.place ?? ''
+}
+
+function aiOverridePayload(): AiPreviewOverride | undefined {
+  if (!aiProcessed.value || !aiPreview.value) return undefined
+  return {
+    title: aiEdit.title.trim() || null,
+    type: aiEdit.type || null,
+    windowStart: aiEdit.windowStart ? aiEdit.windowStart.toISOString() : null,
+    windowEnd: aiEdit.windowEnd ? aiEdit.windowEnd.toISOString() : null,
+    deadline: aiEdit.deadline ? aiEdit.deadline.toISOString() : null,
+    timePrecision: aiEdit.timePrecision || 'UNKNOWN',
+    place: aiEdit.place.trim() || null,
+  }
+}
+
+function onAiTimeChange() {
+  if (aiEdit.deadline) {
+    aiEdit.timePrecision = 'MINUTE'
+  } else if (aiEdit.windowStart && aiEdit.windowEnd) {
+    aiEdit.timePrecision = 'RANGE'
+  }
+}
+
+/** 模型确实被调用并给出了结论（即使结论是“没有待办”），不能算“AI 未生效” */
+const aiModelAnalyzed = computed(
+  () => Boolean(aiPreview.value?.modelUsed || aiPreview.value?.modelError === 'EMPTY_RESULT'),
+)
+const aiEmptyResult = computed(() => aiPreview.value?.modelError === 'EMPTY_RESULT')
+
+const aiErrorText = computed(() => {
+  const error = aiPreview.value?.modelError
+  if (!error) return '模型未返回有效结果'
+  if (error === 'TIMEOUT') return '请求超时，请检查网络或调大服务端 glean.task.extract.timeout-ms'
+  if (error === 'NETWORK_ERROR') return '无法连接模型服务，请检查 Base URL / 网络 / 代理'
+  if (error.startsWith('RESPONSE_PARSE_FAILED')) {
+    return `模型返回内容无法解析（${error}），请确认模型支持 JSON 输出`
+  }
+  if (error === 'INVALID_JSON') return '模型返回不是合法 JSON，请重试或换用支持 JSON 输出的模型'
+  if (error === 'OUTPUT_TRUNCATED') {
+    return '模型输出被截断，请在「大模型管理」把最大输出 Token 调到 2048 以上'
+  }
+  if (error === 'EMPTY_RESULT') return '模型没有抽取到可用字段，可换模型或补充提示词'
+  if (error === 'NOT_CONFIGURED') return '大模型配置未生效，请重新保存配置'
+  if (error.startsWith('HTTP_401') || error.startsWith('HTTP_403')) {
+    return '鉴权失败，请检查 API Key'
+  }
+  if (error === 'HTTP_404') return '接口地址不存在，请检查 Base URL 是否包含 /v1'
+  if (error === 'HTTP_400' || error === 'HTTP_422') {
+    return '请求参数或模型名不被供应商接受'
+  }
+  return error
+})
+
 /** 外部推理服务不可用/模型未就绪时给当前手动采集方式显示明确提示 */
 const manualServiceWarning = computed(() => {
   if (manualForm.channel === 'TEXT') return ''
@@ -598,7 +713,113 @@ function applyPreset(preset: (typeof MANUAL_PRESETS)[number]) {
   void runPrefilterPreview()
 }
 
+async function loadAiAvailability() {
+  try {
+    const config = await fetchLlmConfig()
+    aiAvailable.value = Boolean(config.enabled && config.baseUrl && config.model)
+  } catch {
+    // 配置接口失败时按未启用处理，退回普通提交
+    aiAvailable.value = false
+  }
+}
+
+function resetAiState() {
+  aiPreviewSeq += 1
+  aiProcessing.value = false
+  aiProcessed.value = false
+  aiPreview.value = null
+  aiEdit.title = ''
+  aiEdit.type = ''
+  aiEdit.windowStart = null
+  aiEdit.windowEnd = null
+  aiEdit.deadline = null
+  aiEdit.timePrecision = 'UNKNOWN'
+  aiEdit.place = ''
+}
+
+function manualTextForAction(): string {
+  return manualForm.channel === 'OCR'
+    ? mergedOcr.dialogueContent.trim()
+    : manualForm.text.trim()
+}
+
+function validateManualForAction(): boolean {
+  if (manualForm.channel === 'OCR') {
+    if (analyzingImages.value) {
+      ElMessage.warning('图片正在识别中，请稍候再处理')
+      return false
+    }
+    if (uploadedImages.value.length === 0) {
+      ElMessage.warning('请先选择或粘贴需要识别的聊天截图')
+      return false
+    }
+    if (mergedMissingFields.value.length > 0) {
+      ElMessage.error(
+        `截图合并识别信息不完整，缺少：${mergedMissingFields.value.join('、')}。请补充对应信息或上传包含完整聊天界面的截图后再处理`,
+      )
+      return false
+    }
+  }
+  if (!manualTextForAction()) {
+    ElMessage.warning('请输入要采集的内容')
+    return false
+  }
+  return true
+}
+
+async function processWithAi() {
+  if (aiProcessing.value || !validateManualForAction()) return
+  const seq = ++aiPreviewSeq
+  aiProcessing.value = true
+  aiPreview.value = null
+  try {
+    const result = await previewAiExtraction({
+      text: manualTextForAction(),
+      capturedAt: new Date().toISOString(),
+    })
+    if (seq !== aiPreviewSeq) return
+    applyAiPreview(result)
+    aiProcessed.value = true
+    if (result.title && result.title.trim()) {
+      ElMessage.success(`AI 处理完成：${result.title}`)
+    } else {
+      ElMessage.warning('AI 处理完成，但没有识别出明确任务；仍可提交由后台继续判断')
+    }
+  } catch (error) {
+    if (seq === aiPreviewSeq) {
+      aiProcessed.value = false
+      aiPreview.value = null
+    }
+    notifyError(error)
+  } finally {
+    if (seq === aiPreviewSeq) {
+      aiProcessing.value = false
+    }
+  }
+}
+
+async function onManualPrimaryAction() {
+  if (aiAvailable.value && !aiProcessed.value) {
+    await processWithAi()
+    return
+  }
+  await submitManual({ useAiPreview: true })
+}
+
+/** 跳过 AI 预览，直接提交原始文本/截图识别结果 */
+async function submitDirect() {
+  if (submittingManual.value || analyzingImages.value || aiProcessing.value) return
+  submittingDirect.value = true
+  try {
+    await submitManual({ useAiPreview: false })
+  } finally {
+    submittingDirect.value = false
+  }
+}
+
 async function runPrefilterPreview() {
+  // 文本/通道变化后，之前的 AI 处理结果失效
+  resetAiState()
   const targetText =
     manualForm.channel === 'OCR' ? mergedOcr.dialogueContent.trim() : manualForm.text.trim()
   if (!targetText) {
@@ -620,24 +841,20 @@ function defaultOcrObjectName(chatType: 'GROUP' | 'PRIVATE' | 'OTHER'): string {
 
 /**
  * 用识别出的左右消息轮次重新生成对话文本：
- * 群聊/私聊左侧使用对象名称，右侧使用发言者名称（默认用户）；
- * “其它”不区分发言者，直接输出正文。
- * 修改名称后重跑此方法即可把新名称应用到本次识别的全部消息。
+ * 有发言人名称时输出“昵称：正文”，方便核对谁说了什么；
+ * “我”是右侧气泡的兜底标识，不写进正文。
  */
 function rebuildOcrDialogue() {
   if (mergedOcr.messages.length === 0) {
     mergedOcr.dialogueContent = mergedOcr.fallbackText
     return
   }
-  const isOther = mergedOcr.chatType === 'OTHER'
-  const leftLabel = isOther ? '' : mergedOcr.conversationName.trim()
-  const rightLabel = isOther ? '' : mergedOcr.sender.trim()
   const lines: string[] = []
   for (const turn of mergedOcr.messages) {
     const content = turn.content.trim()
     if (!content) continue
-    const label = turn.side === 'RIGHT' ? rightLabel : leftLabel
-    lines.push(label ? `${label}：${content}` : content)
+    const speaker = turn.speaker?.trim() ?? ''
+    lines.push(speaker && speaker !== '我' ? `${speaker}：${content}` : content)
   }
   mergedOcr.dialogueContent = lines.join('\n')
 }
@@ -991,7 +1208,8 @@ function toggleSpeechInput() {
   }
 }
 
-async function submitManual() {
+async function submitManual(options: { useAiPreview?: boolean } = {}) {
+  const useAiPreview = options.useAiPreview !== false
   if (manualForm.channel === 'OCR') {
     if (analyzingImages.value) {
       ElMessage.warning('图片正在识别中，请稍候再提交')
@@ -1017,6 +1235,13 @@ async function submitManual() {
         : mergedOcr.conversationName.trim()
       fd.append('channel', 'OCR')
       fd.append('text', mergedOcr.dialogueContent.trim())
+      if (useAiPreview && aiProcessed.value && aiPreview.value?.previewId) {
+        fd.append('aiPreviewId', aiPreview.value.previewId)
+      }
+      const override = useAiPreview ? aiOverridePayload() : undefined
+      if (override) {
+        fd.append('aiPreviewOverride', JSON.stringify(override))
+      }
       fd.append('chatType', mergedOcr.chatType)
       fd.append('conversationId', conversationName)
       fd.append('senderId', mergedOcr.sender.trim())
@@ -1038,6 +1263,7 @@ async function submitManual() {
       lastResult.value = result
       showResultToast(result)
       await Promise.all([refreshOverview(), loadFragments(true)])
+      resetAiState()
     } catch (error) {
       notifyError(error)
     } finally {
@@ -1060,12 +1286,17 @@ async function submitManual() {
         channel: manualForm.channel,
         senderId: manualForm.senderId || undefined,
         conversationId: manualForm.conversationId || undefined,
+        aiPreviewId: useAiPreview && aiProcessed.value
+          ? aiPreview.value?.previewId ?? undefined
+          : undefined,
+        aiPreviewOverride: useAiPreview ? aiOverridePayload() : undefined,
       },
       crypto.randomUUID(),
     )
     lastResult.value = result
     showResultToast(result)
     await Promise.all([refreshOverview(), loadFragments(true)])
+    resetAiState()
   } catch (error) {
     notifyError(error)
   } finally {
@@ -1110,7 +1341,7 @@ async function submitNotifyBatch() {
     const batch = await ingestNotificationBatch(payload, crypto.randomUUID())
     lastBatchResult.value = batch
     ElMessage.success(
-      `批量上报 ${batch.total} 条：进入抽取 ${batch.acceptedCount} 条，重复拦截 ${batch.dedupedCount} 条，闲聊过滤 ${batch.prefilterDroppedCount} 条`,
+      `批量上报 ${batch.total} 条：进入抽取 ${batch.acceptedCount} 条，重复拦截 ${batch.dedupedCount} 条，规则未命中 ${batch.prefilterDroppedCount} 条`,
     )
     await Promise.all([refreshOverview(), loadFragments(true)])
   } catch (error) {
@@ -1333,6 +1564,7 @@ onMounted(async () => {
     loadFragments(true),
     refreshRetries(),
     loadExternalStatus(),
+    loadAiAvailability(),
     loadQqLogin(),
     listLexicon()
       .then((res) => {
@@ -1364,7 +1596,7 @@ onBeforeUnmount(() => {
       <div>
         <h1 class="page-head__title">信息采集</h1>
         <p class="page-head__sub">
-          将零碎文本、聊天截图与通知收敛为标准片段，自动过滤闲聊并送入待办识别
+          将零碎文本、聊天截图与通知收敛为标准片段，先规则初筛，再送入待办识别
         </p>
       </div>
       <div class="page-head__extra">
@@ -1401,9 +1633,9 @@ onBeforeUnmount(() => {
         <div class="kpi-cell__sub">已投递事件总线</div>
       </div>
       <div class="kpi-cell">
-        <div class="kpi-cell__label">自动过滤闲聊</div>
+        <div class="kpi-cell__label">规则未命中</div>
         <div class="kpi-cell__val">{{ stats.prefilterDroppedFragments }}</div>
-        <div class="kpi-cell__sub">未命中待办特征</div>
+        <div class="kpi-cell__sub">未命中规则特征</div>
       </div>
       <div class="kpi-cell">
         <div class="kpi-cell__label">加密托管附件</div>
@@ -1837,7 +2069,7 @@ onBeforeUnmount(() => {
         <div v-if="prefilterPreview" class="prefilter-hint">
           初筛实时预判：
           <strong :style="{ color: prefilterPreview.hit ? 'var(--pine)' : 'var(--muted)' }">
-            {{ prefilterPreview.hit ? '命中待办特征，将送入抽取流程' : '未命中待办特征，将作为普通消息过滤' }}
+            {{ prefilterPreview.hit ? '命中待办特征，将送入抽取流程' : aiAvailable ? '规则未命中，将由 AI 判断' : '未命中待办特征，将作为普通消息过滤' }}
           </strong>
           <template v-if="prefilterPreview.matchedKeywords.length">
             · 命中线索：{{ prefilterPreview.matchedKeywords.join('、') }}
@@ -1847,22 +2079,129 @@ onBeforeUnmount(() => {
           </template>
         </div>
 
+        <div v-if="aiPreview" class="ai-preview">
+          <div class="ai-preview__head">
+            <span>AI 处理结果 <span class="field-hint">可修改</span></span>
+            <span class="pill" :class="{ 'pill--brand': aiModelAnalyzed }">
+              {{ aiModelAnalyzed ? '模型已分析' : 'AI 未生效' }}
+            </span>
+          </div>
+          <div v-if="aiEmptyResult" class="ai-preview__info">
+            模型已分析这段内容，但没有识别出明确的待办、时间或地点，当前展示规则结果。
+            可补充文本后重新处理，或直接提交让后台继续判断。
+          </div>
+          <div v-else-if="!aiPreview.modelUsed" class="ai-preview__warn">
+            AI 未生效：{{ aiErrorText }}，当前为规则结果。
+            请到「权限控制 → 大模型管理」检查配置并测试连接。
+          </div>
+          <div class="ai-preview__grid">
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">任务</span>
+              <el-input v-model="aiEdit.title" size="small" placeholder="任务标题" />
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">类型</span>
+              <el-select
+                v-model="aiEdit.type"
+                size="small"
+                clearable
+                placeholder="未识别"
+                style="width: 100%"
+              >
+                <el-option
+                  v-for="item in TASK_TYPE_OPTIONS"
+                  :key="item.code"
+                  :label="item.label"
+                  :value="item.code"
+                />
+              </el-select>
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">截止时间</span>
+              <el-date-picker
+                v-model="aiEdit.deadline"
+                type="datetime"
+                size="small"
+                placeholder="可选"
+                style="width: 100%"
+                @change="onAiTimeChange"
+              />
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">地点</span>
+              <el-input v-model="aiEdit.place" size="small" placeholder="地点" />
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">开始时间</span>
+              <el-date-picker
+                v-model="aiEdit.windowStart"
+                type="datetime"
+                size="small"
+                placeholder="可选"
+                style="width: 100%"
+                @change="onAiTimeChange"
+              />
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">结束时间</span>
+              <el-date-picker
+                v-model="aiEdit.windowEnd"
+                type="datetime"
+                size="small"
+                placeholder="可选"
+                style="width: 100%"
+                @change="onAiTimeChange"
+              />
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">时间精度</span>
+              <el-select v-model="aiEdit.timePrecision" size="small" style="width: 100%">
+                <el-option
+                  v-for="item in AI_TIME_PRECISIONS"
+                  :key="item.code"
+                  :label="item.name"
+                  :value="item.code"
+                />
+              </el-select>
+            </div>
+            <div class="ai-preview__field">
+              <span class="ai-preview__label">置信度</span>
+              <span>{{ Math.round(aiPreview.confidence * 100) }}%</span>
+            </div>
+          </div>
+          <div v-if="aiPreview.degradedReason" class="field-hint">
+            未完全识别（{{ aiPreview.degradedReason }}），提交后仍可人工确认
+          </div>
+        </div>
+
         <div class="actions">
           <el-tooltip
-            :content="
-              manualForm.channel === 'OCR'
-                ? '同一次上传的全部截图将合并为一条内容提交；5 分钟内重复内容自动去重'
-                : '同一发送者在 5 分钟内重复提交相似文本会自动去重，避免刷屏'
-            "
+            v-if="aiAvailable"
+            :content="manualActionHint"
             placement="bottom"
             :show-after="900"
           >
             <el-button
               type="primary"
-              :loading="submittingManual || analyzingImages"
-              @click="submitManual"
+              :loading="aiProcessing || analyzingImages || (submittingManual && !submittingDirect)"
+              :disabled="submittingDirect"
+              @click="onManualPrimaryAction"
             >
-              提交采集
+              {{ aiButtonLabel }}
+            </el-button>
+          </el-tooltip>
+          <el-tooltip
+            content="跳过 AI 预览，直接提交原始内容；后台仍会按规则/模型异步抽取"
+            placement="bottom"
+            :show-after="900"
+          >
+            <el-button
+              :type="aiAvailable ? 'default' : 'primary'"
+              :loading="submittingDirect"
+              :disabled="analyzingImages || aiProcessing || (submittingManual && !submittingDirect)"
+              @click="submitDirect"
+            >
+              提交信息
             </el-button>
           </el-tooltip>
         </div>
@@ -2053,7 +2392,7 @@ onBeforeUnmount(() => {
       <div v-if="lastBatchResult" class="result-banner">
         <strong>批量上报结果（共 {{ lastBatchResult.total }} 条）：</strong>
         进入抽取 {{ lastBatchResult.acceptedCount }} 条 · 重复拦截 {{ lastBatchResult.dedupedCount }} 条 ·
-        闲聊过滤 {{ lastBatchResult.prefilterDroppedCount }} 条 · 非白名单忽略 {{ lastBatchResult.scopeFilteredCount }} 条
+        规则未命中 {{ lastBatchResult.prefilterDroppedCount }} 条 · 非白名单忽略 {{ lastBatchResult.scopeFilteredCount }} 条
       </div>
     </div>
 
@@ -2076,7 +2415,7 @@ onBeforeUnmount(() => {
           <el-select v-model="filterPrefiltered" size="small" style="width: 148px" @change="loadFragments(true)">
             <el-option label="全部状态" value="" />
             <el-option label="已进入待办流" :value="true" />
-            <el-option label="已过滤（非待办）" :value="false" />
+            <el-option label="规则未命中（非待办）" :value="false" />
           </el-select>
           <el-button
             class="fragment-refresh-btn"
@@ -2109,7 +2448,7 @@ onBeforeUnmount(() => {
         v-if="!loadingFragments && fragments.length === 0"
         :description="
           filterPrefiltered === true
-            ? '暂无进入待办流的片段；已过滤的闲聊默认隐藏，可切换上方状态查看'
+            ? '暂无进入待办流的片段；规则未命中的片段默认隐藏，可切换上方状态查看'
             : '暂无采集记录，可在上方选择示例消息或上传截图立即体验'
         "
       />
@@ -2125,7 +2464,7 @@ onBeforeUnmount(() => {
             <div class="fragment-item__badges">
               <span class="pill">{{ sourceLabel(item.sourceId) }}</span>
               <span class="pill" :class="item.prefiltered ? 'pill--brand' : ''">
-                {{ item.prefiltered ? '已进入待办流' : '已过滤' }}
+                {{ item.prefiltered ? '已进入待办流' : '规则未命中' }}
               </span>
               <span v-if="item.truncated" class="pill pill--warn">超 500 字已截断</span>
               <span
@@ -2269,41 +2608,41 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 工作原理弹窗 -->
-    <el-dialog v-model="howItWorksVisible" title="信息采集工作原理" width="540px">
+    <el-dialog v-model="howItWorksVisible" title="信息采集工作原理" width="540px" class="how-dialog">
       <div class="how-steps">
         <div class="how-step">
           <div class="how-step__num">01</div>
           <div>
-            <div class="how-step__title">授权与白名单校验</div>
+            <div class="how-step__title">授权与通道校验</div>
             <div class="how-step__desc">
-              当前授权为 <strong>{{ currentLevelSummary }}</strong>。仅允许当前权限覆盖的通道进入，并在白名单与免打扰规则内安全放行。
+              当前授权为 <strong>{{ currentLevelSummary }}</strong>。仅允许权限覆盖的通道进入，并按授权范围校验 QQ 群 / 通知应用白名单；未授权或已关闭的通道会直接拒绝。
             </div>
           </div>
         </div>
         <div class="how-step">
           <div class="how-step__num">02</div>
           <div>
-            <div class="how-step__title">截图 OCR / 文本脱敏与去重</div>
+            <div class="how-step__title">归一化、脱敏与去重</div>
             <div class="how-step__desc">
-              多张截图合并提取对话内容与发送者；自动对手机号、证件号脱敏并截断超长文本，5 分钟窗口内基于内容指纹自动去重。
+              文本、语音转写和截图 OCR 统一清洗：多张截图合并为一次提交，按「发言人：正文」拼接并忽略头像水印；发送者中的手机号、证件号脱敏，超长文本截断到 500 字；5 分钟内容指纹去重，附件 AES-GCM 加密留存。
             </div>
           </div>
         </div>
         <div class="how-step">
           <div class="how-step__num">03</div>
           <div>
-            <div class="how-step__title">校园词典 / 正则初筛</div>
+            <div class="how-step__title">规则初筛 + 大模型判断</div>
             <div class="how-step__desc">
-              通过预置校园待办词典（Trie 前缀树）与时间动作正则识别取件、缴费、预约等有效线索，日常闲聊将被安全过滤。
+              预置校园/职场待办词典（Trie 前缀树）与时间动作正则识别取件、缴费、预约等线索。命中直接入队；未命中但已启用大模型时交给 AI 判断，未启用则作为普通消息过滤。采集页的「AI 处理」会同步跑一遍规则+模型生成预览，「提交信息」可跳过预览直接提交。
             </div>
           </div>
         </div>
         <div class="how-step">
           <div class="how-step__num">04</div>
           <div>
-            <div class="how-step__title">进入待办抽取流</div>
+            <div class="how-step__title">异步抽取、任务与提醒</div>
             <div class="how-step__desc">
-              命中待办特征的消息片段会入库留痕并投递至事件总线，进入后续结构化任务抽取与提醒流程。
+              片段入库留痕后写入 outbox，经事件总线异步抽取：规则结果优先、模型补齐，按置信度分流为已确认 / 待确认 / 候选；失败进入重试/死信队列，随后进入排程与提醒。已确认的 AI 预览结果会直接复用，不重复调用模型。
             </div>
           </div>
         </div>

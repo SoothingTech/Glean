@@ -42,6 +42,10 @@ class RulePrefilterTest {
         RulePrefilter.PrefilterResult payment = prefilter.evaluate("本周五前交宿舍电费 50 元");
         assertThat(payment.hit()).isTrue();
         assertThat(payment.suggestedType()).isEqualTo("缴费");
+
+        RulePrefilter.PrefilterResult lab = prefilter.evaluate("今晚科教楼308做实验。");
+        assertThat(lab.hit()).isTrue();
+        assertThat(lab.suggestedType()).isEqualTo("约定");
     }
 
     @Test

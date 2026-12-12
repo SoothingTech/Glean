@@ -52,12 +52,15 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -74,13 +77,16 @@ public class IngestController {
     private final IngestApplicationService service;
     private final IngestProperties properties;
     private final QqOfficialLoginService qqOfficialLoginService;
+    private final ObjectMapper objectMapper;
 
     public IngestController(IngestApplicationService service,
                             IngestProperties properties,
-                            QqOfficialLoginService qqOfficialLoginService) {
+                            QqOfficialLoginService qqOfficialLoginService,
+                            ObjectMapper objectMapper) {
         this.service = service;
         this.properties = properties;
         this.qqOfficialLoginService = qqOfficialLoginService;
+        this.objectMapper = objectMapper;
     }
 
     private void verifyBotSecret(String provided) {
@@ -132,6 +138,8 @@ public class IngestController {
                 List.of(),
                 false,
                 null,
+                request.aiPreviewId(),
+                request.aiPreviewOverride(),
                 key));
     }
 
@@ -148,6 +156,8 @@ public class IngestController {
             @RequestParam(value = "capturedAt", required = false) OffsetDateTime capturedAt,
             @RequestParam(value = "saveAttachment", required = false, defaultValue = "false") boolean saveAttachment,
             @RequestParam(value = "ocrOverrides", required = false) String ocrOverrides,
+            @RequestParam(value = "aiPreviewId", required = false) String aiPreviewId,
+            @RequestParam(value = "aiPreviewOverride", required = false) String aiPreviewOverrideJson,
             @RequestParam(value = "clientRequestId", required = false) String clientRequestId,
             @RequestPart(value = "files", required = false) List<MultipartFile> files,
             @RequestPart(value = "file", required = false) MultipartFile file) {
@@ -164,7 +174,21 @@ public class IngestController {
                 all,
                 saveAttachment,
                 ocrOverrides,
+                aiPreviewId,
+                parseOverride(aiPreviewOverrideJson),
                 key));
+    }
+
+    private Map<String, Object> parseOverride(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {
+            });
+        } catch (RuntimeException e) {
+            throw new BizException(ErrorCodes.BAD_REQUEST, 400, "aiPreviewOverride 不是合法的 JSON 对象");
+        }
     }
 
     private static List<MultipartFile> collectFiles(List<MultipartFile> files, MultipartFile single) {

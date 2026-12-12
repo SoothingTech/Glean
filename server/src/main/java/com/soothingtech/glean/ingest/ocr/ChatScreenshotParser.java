@@ -40,6 +40,21 @@ public class ChatScreenshotParser {
     private static final Pattern BOTTOM_INPUT_NOISE = Pattern.compile(
             "^(按住\\s*说话|发送|输入消息.*|说点什么.*|语音|表情|\\+)$");
     private static final Pattern INLINE_SPEAKER = Pattern.compile("^([^:：\\s]{1,16})\\s*[:：]\\s*(.+)$");
+    /**
+     * 明显的聊天正文特征：疑问词、语气词或口语结尾。
+     *
+     * <p>OCR 经常丢掉句末问号，短句“你在信息楼吗”因此很容易被误判成昵称标签或头像水印；
+     * 这些词几乎不会出现在群昵称里，优先按正文保留，避免说漏聊天内容。
+     */
+    private static final Pattern MESSAGE_LIKE = Pattern.compile(
+            ".*(吗|呢|吧|啊|呀|嘛|么|啦|呗|咯|嘞|诶|唉|嗯|的|了|？|\\?|"
+                    + "什么|怎么|为什么|多少|几点|哪个|哪些|哪里|哪儿|谁|"
+                    + "是否|有没有|能不能|可不可以|要不要|是不是).*");
+    /** 顶部标题候选里明显是聊天句子的文本（不包含“的/了”，避免误伤昵称） */
+    private static final Pattern HEADER_CONTENT_LIKE = Pattern.compile(
+            "^@.*|.*(吗|呢|吧|啊|呀|嘛|么|啦|呗|咯|嘞|诶|唉|嗯|？|\\?|"
+                    + "什么|怎么|为什么|多少|几点|哪个|哪些|哪里|哪儿|谁|"
+                    + "是否|有没有|能不能|可不可以|要不要|是不是).*");
     private static final Set<String> NON_SPEAKER_KEYS = Set.of(
             "取件码", "提货码", "取货码", "时间", "地点", "地址", "截止", "日期", "费用", "金额", "电话", "手机", "提示", "备注", "通知", "温馨提示", "http", "https"
     );
@@ -75,8 +90,6 @@ public class ChatScreenshotParser {
             return incompleteEmpty(index, filename, sizeBytes, List.of("未识别到有效的聊天或文本内容"));
         }
 
-        String rawText = String.join("\n", contentLines.stream().map(OcrBoxedLine::text).toList());
-
         // 1. 提取顶部标题栏（群聊名称 / 私聊对象名称）
         String chatType = CHAT_UNKNOWN;
         String conversationName = null;
@@ -99,10 +112,23 @@ public class ChatScreenshotParser {
 
         // 2. 过滤正文中居中的时间分隔条与 UI/二维码噪声
         double roughMedianH = chatMedianHeight(bodyLines);
-        List<OcrBoxedLine> chatLines = bodyLines.stream()
-                .filter(l -> !isTimestampLine(l, imgW, roughMedianH))
-                .filter(l -> !isPureUiChrome(l.text()))
-                .toList();
+        java.util.Set<String> repeatedEdgeTexts = repeatedEdgeTexts(bodyLines, imgW);
+        List<OcrBoxedLine> chatLines = new ArrayList<>();
+        for (int i = 0; i < bodyLines.size(); i++) {
+            OcrBoxedLine line = bodyLines.get(i);
+            if (isTimestampLine(line, imgW, roughMedianH) || isPureUiChrome(line.text())) {
+                continue;
+            }
+            // 头像/水印里的小字（如“我爱学习”）不是聊天内容；紧贴气泡的昵称仍要保留
+            if (isAvatarNoise(line, nextLineBelow(bodyLines, i, line), imgW, roughMedianH)) {
+                continue;
+            }
+            if (repeatedEdgeTexts.contains(normalizeLineText(line.text()))) {
+                continue;
+            }
+            chatLines.add(line);
+        }
+        String rawText = String.join("\n", chatLines.stream().map(OcrBoxedLine::text).toList());
 
         if (chatLines.isEmpty()) {
             List<String> missing = new ArrayList<>();
@@ -221,13 +247,25 @@ public class ChatScreenshotParser {
         OcrBoxedLine best = null;
         String bestName = null;
         String bestType = CHAT_UNKNOWN;
+        double medianH = medianHeight(lines);
 
         for (OcrBoxedLine line : pool) {
+            // 顶部左侧、紧贴聊天正文的短文本通常是发言人名称，不是会话标题
+            int lineIndex = lines.indexOf(line);
+            OcrBoxedLine next = lineIndex >= 0 ? nextLineBelow(lines, lineIndex, line) : null;
+            if (line.x() < imgW * 0.22 && next != null
+                    && isLikelySpeakerLabel(line, next, imgW, medianH)) {
+                continue;
+            }
             String cleaned = stripHeaderIcons(line.text());
             if (cleaned.isBlank() || cleaned.length() > 32) {
                 continue;
             }
             if (TIMESTAMP_DIVIDER.matcher(cleaned).matches()) {
+                continue;
+            }
+            // 顶部区域里出现“@某人 / ……吗 / ……怎么……”这类句子时，是聊天正文而不是标题
+            if (HEADER_CONTENT_LIKE.matcher(cleaned).matches()) {
                 continue;
             }
             Matcher groupMatcher = GROUP_COUNT_HEADER.matcher(cleaned);
@@ -243,8 +281,11 @@ public class ChatScreenshotParser {
                 bestType = CHAT_GROUP;
                 break;
             }
-            // 普通昵称/联系人名称（排除明显带句号/逗号的聊天句子）
-            if (best == null && !cleaned.matches(".*[，。！？!?].*") && cleaned.length() <= 22) {
+            // 普通昵称/联系人名称只从居中/右侧标题区取，避免把左对齐的聊天正文当成标题
+            if (best == null
+                    && line.x() >= imgW * 0.18
+                    && !cleaned.matches(".*[，。！？!?].*")
+                    && cleaned.length() <= 22) {
                 best = line;
                 bestName = cleaned;
                 bestType = CHAT_UNKNOWN;
@@ -260,6 +301,7 @@ public class ChatScreenshotParser {
     private List<ScreenshotOcrResult.ChatTurn> extractTurns(List<OcrBoxedLine> lines, int imgW, double medianH) {
         List<ScreenshotOcrResult.ChatTurn> turns = new ArrayList<>();
         String pendingSpeaker = null;
+        String pendingSpeakerSide = "LEFT";
         int pendingSpeakerBottomY = -1;
 
         String currentSpeaker = null;
@@ -270,6 +312,24 @@ public class ChatScreenshotParser {
         for (int i = 0; i < lines.size(); i++) {
             OcrBoxedLine line = lines.get(i);
             String text = line.text();
+            OcrBoxedLine nextBelow = nextLineBelow(lines, i, line);
+            boolean isRightAligned = line.x() > 0.36 * imgW && (line.x() + line.width()) > 0.72 * imgW;
+
+            // 右侧发言人名称（如“煜”）紧贴在蓝色气泡上方，必须优先按昵称识别，
+            // 不能被下面的头像/水印过滤当成噪声删掉。
+            if (isRightAligned && isRightSpeakerLabel(line, nextBelow, imgW, medianH)) {
+                flushTurn(turns, currentSpeaker, currentContent, currentSide);
+                pendingSpeaker = stripSpeakerDecorations(text);
+                pendingSpeakerSide = "RIGHT";
+                pendingSpeakerBottomY = line.y() + line.height();
+                lastBottomY = pendingSpeakerBottomY;
+                continue;
+            }
+
+            // 右侧头像/昵称上方的小字（如“煌”“我爱学习”）不是气泡正文
+            if (isRightEdgeLabelNoise(line, nextBelow, imgW, medianH)) {
+                continue;
+            }
 
             // 检查纯文本对话格式 "发言者: 内容"
             Matcher inline = INLINE_SPEAKER.matcher(text);
@@ -278,21 +338,21 @@ public class ChatScreenshotParser {
                     && !isInvalidSpeakerName(inline.group(1))) {
                 flushTurn(turns, currentSpeaker, currentContent, currentSide);
                 currentSpeaker = inline.group(1).trim();
-                currentSide = "我".equals(currentSpeaker) ? "RIGHT" : "LEFT";
+                currentSide = isRightAligned || "我".equals(currentSpeaker) ? "RIGHT" : "LEFT";
                 currentContent.append(inline.group(2).trim());
                 lastBottomY = line.y() + line.height();
                 pendingSpeaker = null;
                 continue;
             }
 
-            boolean isRightAligned = line.x() > 0.36 * imgW && (line.x() + line.width()) > 0.72 * imgW;
             boolean looksLikeSpeakerLabel = !isRightAligned
                     && line.x() < 0.45 * imgW
-                    && isLikelySpeakerLabel(line, i + 1 < lines.size() ? lines.get(i + 1) : null, medianH);
+                    && isLikelySpeakerLabel(line, nextBelow, imgW, medianH);
 
             if (looksLikeSpeakerLabel) {
                 flushTurn(turns, currentSpeaker, currentContent, currentSide);
                 pendingSpeaker = stripSpeakerDecorations(text);
+                pendingSpeakerSide = "LEFT";
                 pendingSpeakerBottomY = line.y() + line.height();
                 lastBottomY = pendingSpeakerBottomY;
                 continue;
@@ -300,7 +360,9 @@ public class ChatScreenshotParser {
 
             String lineSide = isRightAligned ? "RIGHT" : "LEFT";
             String lineSpeaker = isRightAligned ? "我" : null;
-            if (!isRightAligned && pendingSpeaker != null && (line.y() - pendingSpeakerBottomY) <= medianH * 3.0) {
+            if (pendingSpeaker != null
+                    && lineSide.equals(pendingSpeakerSide)
+                    && (line.y() - pendingSpeakerBottomY) <= medianH * 3.0) {
                 lineSpeaker = pendingSpeaker;
                 pendingSpeaker = null;
             }
@@ -329,16 +391,108 @@ public class ChatScreenshotParser {
         return turns;
     }
 
-    private boolean isLikelySpeakerLabel(OcrBoxedLine line, OcrBoxedLine nextLine, double medianH) {
+    /** 找出当前行下方最近的一行，用于判断昵称标签或时间分隔条。 */
+    private static OcrBoxedLine nextLineBelow(List<OcrBoxedLine> lines, int index, OcrBoxedLine line) {
+        int bottom = line.y() + line.height();
+        for (int i = index + 1; i < lines.size(); i++) {
+            OcrBoxedLine candidate = lines.get(i);
+            if (candidate.y() >= bottom - 2) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isRightEdgeLabelNoise(OcrBoxedLine line,
+                                                 OcrBoxedLine nextLine,
+                                                 int imgW,
+                                                 double medianH) {
         if (nextLine == null) {
             return false;
         }
-        String text = line.text();
-        if (text.length() > 18 || text.matches(".*[，。！？!?].*") || isInvalidSpeakerName(text)) {
+        String text = line.text() == null ? "" : line.text().trim();
+        if (text.isEmpty() || text.codePointCount(0, text.length()) > 12
+                || text.matches(".*[，。！？!?].*")
+                || looksLikeMessageText(text)) {
+            return false;
+        }
+        // 与下一行气泡右边缘对齐的短文本是发言人名称，不是头像水印
+        if (isRightSpeakerLabel(line, nextLine, imgW, medianH)) {
+            return false;
+        }
+        double rightEdge = line.x() + line.width();
+        if (rightEdge < imgW * 0.80) {
+            return false;
+        }
+        int gap = nextLine.y() - (line.y() + line.height());
+        if (gap < 0 || gap > medianH * 3.0) {
+            return false;
+        }
+        boolean nextBubble = nextLine.x() > imgW * 0.45
+                && nextLine.width() > line.width() * 1.2;
+        boolean small = medianH <= 0 || line.height() <= medianH * 0.85;
+        return nextBubble && small;
+    }
+
+    /**
+     * 右侧发言人名称：短文本，位于右侧气泡上方，且右边缘与气泡右边缘基本对齐。
+     *
+     * <p>头像里的水印通常比名称更靠右，右边缘对不齐；靠这个差异把“煜”这类昵称保留下来。
+     */
+    private static boolean isRightSpeakerLabel(OcrBoxedLine line,
+                                               OcrBoxedLine nextLine,
+                                               int imgW,
+                                               double medianH) {
+        if (nextLine == null) {
+            return false;
+        }
+        String text = line.text() == null ? "" : line.text().trim();
+        if (text.isEmpty() || text.codePointCount(0, text.length()) > 12
+                || text.matches(".*[，。！？!?].*")
+                || looksLikeMessageText(text)
+                || isInvalidSpeakerName(text)) {
+            return false;
+        }
+        boolean lineRightAligned = line.x() > imgW * 0.36
+                && (line.x() + line.width()) > imgW * 0.72;
+        boolean nextRightAligned = nextLine.x() > imgW * 0.36
+                && (nextLine.x() + nextLine.width()) > imgW * 0.72;
+        if (!lineRightAligned || !nextRightAligned) {
             return false;
         }
         int gap = nextLine.y() - (line.y() + line.height());
         if (gap < 0 || gap > medianH * 2.8) {
+            return false;
+        }
+        double rightDelta = Math.abs((line.x() + line.width())
+                - (nextLine.x() + nextLine.width()));
+        if (rightDelta > Math.max(24, imgW * 0.06)) {
+            return false;
+        }
+        return nextLine.width() >= line.width();
+    }
+
+    private static boolean isLikelySpeakerLabel(OcrBoxedLine line, OcrBoxedLine nextLine,
+                                                int imgW, double medianH) {
+        if (nextLine == null) {
+            return false;
+        }
+        String text = line.text();
+        if (text.length() > 18 || text.matches(".*[，。！？!?].*") || isInvalidSpeakerName(text)
+                || looksLikeMessageText(text)) {
+            return false;
+        }
+        // @提及和带空格的句子是聊天正文，不是昵称标签
+        if (text.startsWith("@") || (text.contains(" ") && text.length() > 5)) {
+            return false;
+        }
+        int gap = nextLine.y() - (line.y() + line.height());
+        if (gap < 0 || gap > medianH * 2.8) {
+            return false;
+        }
+        // 昵称标签紧贴在同一个气泡上方；如果下一行跑到另一侧，那只是短消息后面跟了别人的气泡
+        boolean sameSideAsNext = nextLine.x() <= line.x() + Math.max(24, imgW * 0.10);
+        if (!sameSideAsNext) {
             return false;
         }
         // 昵称标签字号通常略小于气泡内正文，或者紧贴在下一行更宽的正文上方
@@ -377,21 +531,22 @@ public class ChatScreenshotParser {
         if (turns.isEmpty()) {
             return "";
         }
-        if (turns.size() == 1) {
-            return turns.get(0).content();
-        }
-        List<String> formatted = new ArrayList<>(turns.size());
+        // 发言人名称转成“昵称：正文”前缀，方便用户直接核对谁说了什么；
+        // “我”是右侧气泡的兜底标识，不写入正文，避免出现“我：”这种冗余前缀。
+        List<String> contents = new ArrayList<>(turns.size());
         for (ScreenshotOcrResult.ChatTurn turn : turns) {
-            // 右侧气泡属于当前用户，保留正文但不再加“我：”前缀
-            if (turn.speaker() != null
-                    && !turn.speaker().isBlank()
-                    && !"我".equals(turn.speaker())) {
-                formatted.add(turn.speaker() + "：" + turn.content());
+            String content = turn.content() == null ? "" : turn.content().trim();
+            if (content.isEmpty()) {
+                continue;
+            }
+            String speaker = turn.speaker() == null ? "" : turn.speaker().trim();
+            if (!speaker.isEmpty() && !"我".equals(speaker)) {
+                contents.add(speaker + "：" + content);
             } else {
-                formatted.add(turn.content());
+                contents.add(content);
             }
         }
-        return String.join("\n", formatted);
+        return String.join("\n", contents);
     }
 
     static String cleanOcrLine(String raw) {
@@ -443,6 +598,85 @@ public class ChatScreenshotParser {
                 || text.matches("^[0oO.\\s·•\\-]{4,}$")
                 || text.equals("以下为新消息")
                 || text.equals("以上是历史消息");
+    }
+
+    /**
+     * 头像/水印里的小字不是聊天内容。
+     *
+     * <p>头像通常贴在最左/最右边缘，内部文字很短且字号偏小；普通气泡即使短，
+     * 起点也会留出内边距，不会落在这个窄边区域。
+     */
+    private static boolean isAvatarNoise(OcrBoxedLine line,
+                                         OcrBoxedLine nextLine,
+                                         int imgW,
+                                         double medianH) {
+        String text = line.text() == null ? "" : line.text().trim();
+        if (text.isEmpty()) {
+            return true;
+        }
+        // 带疑问词/语气词的短句是聊天正文，不能按头像水印处理
+        if (looksLikeMessageText(text)) {
+            return false;
+        }
+        int codePoints = text.codePointCount(0, text.length());
+        if (codePoints > 12) {
+            return false;
+        }
+        double rightEdge = line.x() + line.width();
+        boolean leftZone = rightEdge <= imgW * 0.14;
+        boolean rightZone = rightEdge >= imgW * 0.86;
+        if (!leftZone && !rightZone) {
+            return false;
+        }
+        // 紧贴气泡的发言人名称（左侧/右侧）不是头像水印
+        if (rightZone && nextLine != null
+                && isRightSpeakerLabel(line, nextLine, imgW, medianH)) {
+            return false;
+        }
+        if (leftZone && nextLine != null
+                && isLikelySpeakerLabel(line, nextLine, imgW, medianH)) {
+            return false;
+        }
+        boolean narrow = line.width() <= imgW * 0.16;
+        boolean smallHeight = medianH <= 0
+                ? line.height() <= 24
+                : line.height() <= medianH * 0.70;
+        return narrow && smallHeight;
+    }
+
+    /**
+     * 同一段 3–8 字的短文本在左右边缘重复出现，通常头像里的昵称/水印。
+     * 正常聊天里 2 字的“在啊/对啊”不会命中，避免误删。
+     */
+    private static java.util.Set<String> repeatedEdgeTexts(List<OcrBoxedLine> lines, int imgW) {
+        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        for (OcrBoxedLine line : lines) {
+            String text = normalizeLineText(line.text());
+            int cp = text.codePointCount(0, text.length());
+            if (cp >= 3 && cp <= 8) {
+                counts.merge(text, 1, Integer::sum);
+            }
+        }
+        java.util.Set<String> result = new java.util.HashSet<>();
+        for (OcrBoxedLine line : lines) {
+            String text = normalizeLineText(line.text());
+            if (counts.getOrDefault(text, 0) < 2 || looksLikeMessageText(text)) {
+                continue;
+            }
+            double rightEdge = line.x() + line.width();
+            if (rightEdge <= imgW * 0.14 || rightEdge >= imgW * 0.86) {
+                result.add(text);
+            }
+        }
+        return result;
+    }
+
+    private static boolean looksLikeMessageText(String text) {
+        return text != null && !text.isBlank() && MESSAGE_LIKE.matcher(text).matches();
+    }
+
+    private static String normalizeLineText(String text) {
+        return text == null ? "" : text.trim();
     }
 
     private static double chatMedianHeight(List<OcrBoxedLine> lines) {

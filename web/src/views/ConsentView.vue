@@ -3,6 +3,17 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { fetchConsent, updateConsent } from '@/api/account'
+import {
+  deleteLlmConfig,
+  fetchLlmConfig,
+  saveLlmConfig,
+  testLlmConfig,
+} from '@/api/llm'
+import {
+  deleteUserProfile,
+  fetchUserProfile,
+  saveUserProfile,
+} from '@/api/profile'
 import { notifyError } from '@/api/http'
 import { useFilteredAudit } from '@/composables/useFilteredAudit'
 import { CONSENT_LEVEL_LABELS } from '@/constants/enums'
@@ -17,6 +28,11 @@ import type {
   ConsentScope,
   ConsentUpdateResult,
   ConsentView,
+  LlmConfigUpdate,
+  LlmConfigView,
+  LlmTestResult,
+  UserProfileCategory,
+  UserProfileView,
 } from '@/types/api'
 
 const auth = useAuthStore()
@@ -32,6 +48,53 @@ const levels: Array<{ code: ConsentLevel; order: number; name: string; desc: str
   { code: 'L3', order: 3, name: '通知感知', desc: 'L2 加白名单应用的通知' },
 ]
 
+/** OpenAI 兼容供应商预设；只用于填充默认 Base URL 与模型，仍可手改 */
+const LLM_PRESETS = [
+  { code: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  {
+    code: 'qwen',
+    name: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+  },
+  {
+    code: 'zhipu',
+    name: '智谱 GLM',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+  },
+  {
+    code: 'moonshot',
+    name: 'Moonshot Kimi',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+  },
+  { code: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  {
+    code: 'ollama',
+    name: '本地 Ollama',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'qwen2.5:7b',
+  },
+  { code: 'env', name: '服务端环境变量（只读）', baseUrl: '', model: '' },
+  { code: 'custom', name: '自定义', baseUrl: '', model: '' },
+] as const
+
+/** 用户信息库分类；与后端 UserProfileEntry 的 code 一一对应 */
+const PROFILE_CATEGORIES = [
+  { code: 'IDENTITY', name: '身份' },
+  { code: 'PLACE', name: '地点' },
+  { code: 'SCHEDULE', name: '日程' },
+  { code: 'PREFERENCE', name: '偏好' },
+  { code: 'OTHER', name: '其他' },
+] as const
+
+interface ProfileDraftEntry {
+  id: string
+  category: UserProfileCategory
+  content: string
+}
+
 const selected = ref<ConsentLevel>('L1')
 const current = ref<ConsentLevel>('L1')
 const loading = ref(true)
@@ -39,6 +102,34 @@ const savingLevel = ref(false)
 const savingScope = ref(false)
 const savingAuto = ref(false)
 const updatedAt = ref<string | null>(null)
+
+/** 大模型管理：配置落本机文件，API Key 不写库、不回显明文 */
+const llmLoading = ref(true)
+const llmSaving = ref(false)
+const llmTesting = ref(false)
+const llmClearing = ref(false)
+const llmView = ref<LlmConfigView | null>(null)
+const llmTestResult = ref<LlmTestResult | null>(null)
+const llmApiKey = ref('')
+const llm = reactive({
+  enabled: false,
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com/v1',
+  model: 'deepseek-chat',
+  temperature: 0,
+  maxOutputTokens: 2048,
+  jsonMode: true,
+})
+
+/** 用户信息库：仅在本机保存，LLM 启用后才允许打开 */
+const profileLoading = ref(true)
+const profileSaving = ref(false)
+const profileClearing = ref(false)
+const profileView = ref<UserProfileView | null>(null)
+const profile = reactive({
+  enabled: false,
+  entries: [] as ProfileDraftEntry[],
+})
 
 /** 服务端已生效的采集范围快照：保存「授权级别」时用它，避免把未保存的范围改动一起提交 */
 const savedScope = ref<ConsentScope>({})
@@ -61,11 +152,243 @@ const {
   loading: auditLoading,
   loadingMore: auditLoadingMore,
   load: loadConsentAudit,
-} = useFilteredAudit(['consent.update', 'consent.auto_schedule'], 10)
+} = useFilteredAudit(
+  [
+    'consent.update',
+    'consent.auto_schedule',
+    'llm.config.update',
+    'llm.config.delete',
+    'profile.update',
+    'profile.delete',
+  ],
+  10,
+)
 
 const selectedOrder = computed(
   () => levels.find((l) => l.code === selected.value)?.order ?? 1,
 )
+
+const llmSourceLabel = computed(() => {
+  const source = llmView.value?.source
+  if (source === 'LOCAL') return '本机配置'
+  if (source === 'ENV') return '环境变量'
+  return '未配置'
+})
+
+const llmActive = computed(
+  () => llm.enabled && Boolean(llm.baseUrl.trim()) && Boolean(llm.model.trim()),
+)
+
+/** 以“已保存”的配置为准：表单里改了但没保存，不算大模型已启用 */
+const llmReady = computed(
+  () => Boolean(llmView.value?.enabled && llmView.value?.baseUrl && llmView.value?.model),
+)
+
+function applyLlmView(view: LlmConfigView) {
+  llmView.value = view
+  llm.enabled = view.enabled
+  llm.provider = view.provider || 'custom'
+  llm.baseUrl = view.baseUrl || ''
+  llm.model = view.model || ''
+  llm.temperature = typeof view.temperature === 'number' ? view.temperature : 0
+  llm.maxOutputTokens = typeof view.maxOutputTokens === 'number' ? view.maxOutputTokens : 2048
+  llm.jsonMode = view.jsonMode !== false
+  llmApiKey.value = ''
+  llmTestResult.value = null
+}
+
+function selectLlmProvider(code: string) {
+  llm.provider = code
+  const preset = LLM_PRESETS.find((item) => item.code === code)
+  if (!preset || !preset.baseUrl) return
+  llm.baseUrl = preset.baseUrl
+  llm.model = preset.model
+}
+
+function llmPayload(): LlmConfigUpdate {
+  return {
+    ...llm,
+    // 环境变量是只读来源；保存到本机时归一为自定义，避免把“只读”写进配置文件
+    provider: llm.provider === 'env' ? 'custom' : llm.provider,
+    apiKey: llmApiKey.value.trim() || undefined,
+  }
+}
+
+function validateLlm(): boolean {
+  if (!llm.baseUrl.trim() || !llm.model.trim()) {
+    ElMessage.warning('请填写 Base URL 与模型名')
+    return false
+  }
+  if (!/^https?:\/\//i.test(llm.baseUrl.trim())) {
+    ElMessage.warning('Base URL 需以 http:// 或 https:// 开头')
+    return false
+  }
+  return true
+}
+
+async function loadLlm() {
+  llmLoading.value = true
+  try {
+    applyLlmView(await fetchLlmConfig())
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    llmLoading.value = false
+  }
+}
+
+async function saveLlm() {
+  if (llmSaving.value || llmLoading.value) return
+  if (llm.enabled && !validateLlm()) return
+  llmSaving.value = true
+  try {
+    applyLlmView(await saveLlmConfig(llmPayload()))
+    ElMessage.success('大模型配置已保存到本机')
+    await loadConsentAudit(true)
+    if (!llm.enabled) {
+      // 关闭大模型时信息库不生效，回读一次让开关状态与实际一致
+      await loadProfile()
+    }
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    llmSaving.value = false
+  }
+}
+
+async function testLlm() {
+  if (llmTesting.value) return
+  if (!validateLlm()) return
+  llmTesting.value = true
+  llmTestResult.value = null
+  try {
+    const result = await testLlmConfig(llmPayload())
+    llmTestResult.value = result
+    if (result.ok) {
+      ElMessage.success(`连接成功，耗时 ${result.latencyMs} ms`)
+    } else {
+      ElMessage.warning(result.message)
+    }
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    llmTesting.value = false
+  }
+}
+
+async function clearLlm() {
+  if (llmClearing.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将删除本机保存的 API Key 与模型配置，后台抽取会退回规则模式。',
+      '清除大模型配置',
+      { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  llmClearing.value = true
+  try {
+    applyLlmView(await deleteLlmConfig())
+    ElMessage.success('已清除本机大模型配置')
+    await Promise.all([loadConsentAudit(true), loadProfile()])
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    llmClearing.value = false
+  }
+}
+
+function applyProfileView(view: UserProfileView) {
+  profileView.value = view
+  profile.enabled = view.enabled
+  profile.entries = (view.entries ?? []).map((entry) => ({
+    id: entry.id || crypto.randomUUID(),
+    category: entry.category || 'OTHER',
+    content: entry.content || '',
+  }))
+}
+
+function addProfileEntry() {
+  profile.entries.push({
+    id: crypto.randomUUID(),
+    category: 'PLACE',
+    content: '',
+  })
+}
+
+function removeProfileEntry(index: number) {
+  profile.entries.splice(index, 1)
+}
+
+async function loadProfile() {
+  profileLoading.value = true
+  try {
+    applyProfileView(await fetchUserProfile())
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    profileLoading.value = false
+  }
+}
+
+async function saveProfile() {
+  if (profileSaving.value || profileLoading.value) return
+  if (profile.enabled && !llmReady.value) {
+    ElMessage.warning('请先启用并保存大模型配置，再启用用户信息库')
+    return
+  }
+  const entries = profile.entries
+    .map((entry) => ({ ...entry, content: entry.content.trim() }))
+    .filter((entry) => entry.content.length > 0)
+  if (profile.enabled && entries.length === 0) {
+    ElMessage.warning('启用用户信息库时至少填写一条信息')
+    return
+  }
+  profile.entries = entries
+  profileSaving.value = true
+  try {
+    applyProfileView(
+      await saveUserProfile({
+        enabled: profile.enabled,
+        entries: entries.map((entry) => ({
+          id: entry.id,
+          category: entry.category,
+          content: entry.content,
+        })),
+      }),
+    )
+    ElMessage.success('用户信息库已保存到本机')
+    await loadConsentAudit(true)
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    profileSaving.value = false
+  }
+}
+
+async function clearProfile() {
+  if (profileClearing.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将清空本机保存的用户信息库，并关闭信息库开关。',
+      '清除用户信息库',
+      { type: 'warning', confirmButtonText: '清除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  profileClearing.value = true
+  try {
+    applyProfileView(await deleteUserProfile())
+    ElMessage.success('已清除本机用户信息库')
+    await loadConsentAudit(true)
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    profileClearing.value = false
+  }
+}
 
 function setLevelRef(code: ConsentLevel, el: unknown) {
   levelRefs.value[code] = el as HTMLButtonElement | null
@@ -229,6 +552,18 @@ function autoModeName(raw: unknown): string {
 }
 
 function formatAuditTitle(item: AuditItem): string {
+  if (item.action === 'llm.config.update') {
+    return '大模型配置更新'
+  }
+  if (item.action === 'llm.config.delete') {
+    return '清除本机大模型配置'
+  }
+  if (item.action === 'profile.update') {
+    return '用户信息库更新'
+  }
+  if (item.action === 'profile.delete') {
+    return '清除本机用户信息库'
+  }
   if (item.action === 'consent.auto_schedule') {
     const from = autoModeName(item.payload?.fromMode)
     const to = autoModeName(item.payload?.toMode)
@@ -246,6 +581,16 @@ function formatAuditTitle(item: AuditItem): string {
 }
 
 function formatAuditDetail(item: AuditItem): string {
+  if (item.action === 'profile.update' || item.action === 'profile.delete') {
+    const count = Number(item.payload?.entryCount ?? 0)
+    return `${count} 条信息 · ${item.payload?.enabled === true ? '已启用' : '已关闭'}`
+  }
+  if (item.action === 'llm.config.update' || item.action === 'llm.config.delete') {
+    const provider = String(item.payload?.provider ?? '').trim()
+    const model = String(item.payload?.model ?? '').trim()
+    const enabled = item.payload?.enabled === true ? '启用' : '关闭'
+    return [provider, model, enabled].filter(Boolean).join(' · ')
+  }
   if (item.action === 'consent.auto_schedule') {
     return ''
   }
@@ -273,7 +618,7 @@ onMounted(async () => {
   if (route.query.target) {
     triggerTargetHighlight(route.query.target)
   }
-  await Promise.all([load(), loadConsentAudit(true)])
+  await Promise.all([load(), loadConsentAudit(true), loadLlm(), loadProfile()])
   if (route.hash === '#auto-schedule') {
     await nextTick()
     autoScheduleCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -427,6 +772,263 @@ onBeforeUnmount(() => {
         >
           保存自动入程规则
         </el-button>
+      </div>
+    </div>
+
+    <!-- 大模型管理：配置保存在本机，API Key 不写库 -->
+    <div class="g-card">
+      <div class="g-card__head">
+        <div>
+          <h2 class="g-card__title">大模型管理</h2>
+          <p class="g-card__sub">
+            为任务抽取配置 OpenAI 兼容的大模型；API Key 仅加密保存在本机配置目录，不进入数据库、不写入日志。
+            调用模型时，待抽取文本与 Key 会发送给所选供应商。
+          </p>
+        </div>
+        <span class="pill" :class="{ 'pill--brand': llmActive, 'pill--warn': !llmActive }">
+          <span class="pill__dot" />
+          {{ llmSourceLabel }}
+        </span>
+        <span v-if="llmView?.updatedAt" class="field-hint mono">
+          更新于 {{ formatDateTime(llmView.updatedAt) }}
+        </span>
+      </div>
+
+      <div class="stack field-grid-2">
+        <div>
+          <label class="input-label">供应商</label>
+          <el-select
+            v-model="llm.provider"
+            style="width: 100%"
+            :disabled="llmLoading || llmSaving"
+            @change="selectLlmProvider"
+          >
+            <el-option
+              v-for="item in LLM_PRESETS"
+              :key="item.code"
+              :label="item.name"
+              :value="item.code"
+              :disabled="item.code === 'env'"
+            />
+          </el-select>
+        </div>
+
+        <div>
+          <label class="input-label">模型</label>
+          <el-input
+            v-model="llm.model"
+            placeholder="如 deepseek-chat"
+            :disabled="llmLoading || llmSaving"
+          />
+        </div>
+
+        <div>
+          <label class="input-label">Base URL</label>
+          <el-input
+            v-model="llm.baseUrl"
+            placeholder="https://api.deepseek.com/v1"
+            :disabled="llmLoading || llmSaving"
+          />
+          <div class="field-hint">需兼容 OpenAI 的 /chat/completions 协议</div>
+        </div>
+
+        <div>
+          <label class="input-label">API Key</label>
+          <el-input
+            v-model="llmApiKey"
+            type="password"
+            show-password
+            :disabled="llmLoading || llmSaving"
+            :placeholder="
+              llmView?.hasApiKey
+                ? `已保存 ${llmView.apiKeyHint}，留空表示不修改`
+                : 'sk-...（本地 Ollama 可留空）'
+            "
+          />
+          <div class="field-hint">
+            仅加密保存在本机
+            <span class="mono">{{ llmView?.configPath || 'data/llm/用户.json' }}</span>
+          </div>
+        </div>
+
+        <div>
+          <label class="input-label">温度</label>
+          <el-input-number
+            v-model="llm.temperature"
+            :min="0"
+            :max="2"
+            :step="0.1"
+            :precision="1"
+            style="width: 100%"
+            :disabled="llmLoading || llmSaving"
+          />
+        </div>
+
+        <div>
+          <label class="input-label">最大输出 Token</label>
+          <el-input-number
+            v-model="llm.maxOutputTokens"
+            :min="1"
+            :max="8192"
+            :step="50"
+            style="width: 100%"
+            :disabled="llmLoading || llmSaving"
+          />
+          <div class="field-hint">
+            推理模型（如 deepseek-flash）建议 2048 以上；过低会只输出推理过程，没有最终 JSON
+          </div>
+        </div>
+      </div>
+
+      <div class="dnd-row">
+        <div>
+          <div style="font-size: 13px; font-weight: 500; color: var(--ink)">启用大模型抽取</div>
+          <div class="field-hint">关闭后完全走规则抽取；开启后调用失败会自动降级到规则</div>
+        </div>
+        <el-switch v-model="llm.enabled" :disabled="llmLoading || llmSaving" />
+      </div>
+
+      <div class="dnd-row">
+        <div>
+          <div style="font-size: 13px; font-weight: 500; color: var(--ink)">JSON 模式</div>
+          <div class="field-hint">部分供应商不支持 response_format，可关闭</div>
+        </div>
+        <el-switch v-model="llm.jsonMode" :disabled="llmLoading || llmSaving" />
+      </div>
+
+      <div
+        v-if="llmTestResult"
+        class="llm-test-result"
+        :class="{ 'is-ok': llmTestResult.ok }"
+      >
+        {{
+          llmTestResult.ok
+            ? `连接成功 · ${llmTestResult.latencyMs} ms · ${llmTestResult.model}`
+            : llmTestResult.message
+        }}
+      </div>
+
+      <div class="actions" style="padding-top: 16px; border-top: 1px solid var(--line)">
+        <el-button :loading="llmTesting" :disabled="llmLoading || llmSaving" @click="testLlm">
+          测试连接
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="llmSaving"
+          :disabled="llmLoading || llmTesting"
+          @click="saveLlm"
+        >
+          保存到本机
+        </el-button>
+        <el-button
+          :loading="llmClearing"
+          :disabled="llmLoading || llmSaving || llmView?.source !== 'LOCAL'"
+          @click="clearLlm"
+        >
+          清除本机配置
+        </el-button>
+      </div>
+    </div>
+
+    <!-- 用户信息库：仅大模型启用后可开启 -->
+    <div class="g-card">
+      <div class="g-card__head">
+        <div>
+          <h2 class="g-card__title">用户信息库</h2>
+          <p class="g-card__sub">
+            保存身份、常用地点、日程与偏好。仅在启用大模型后作为补全参考；启用后这些信息会随待抽取文本发送给所选供应商；模型不确定时不会补全。
+          </p>
+        </div>
+        <span
+          class="pill"
+          :class="{ 'pill--brand': profile.enabled, 'pill--warn': !profile.enabled }"
+        >
+          <span class="pill__dot" />
+          {{ profile.enabled ? '已启用' : llmReady ? '未启用' : '需先启用大模型' }}
+        </span>
+      </div>
+
+      <div class="dnd-row">
+        <div>
+          <div style="font-size: 13px; font-weight: 500; color: var(--ink)">启用用户信息库</div>
+          <div class="field-hint">
+            {{
+              llmReady
+                ? '启用后，采集到的文本会结合这些信息补全时间/地点/任务；不确定不补全'
+                : '请先在“大模型管理”中启用并保存配置'
+            }}
+          </div>
+        </div>
+        <el-switch
+          v-model="profile.enabled"
+          :disabled="!llmReady || profileLoading || profileSaving"
+        />
+      </div>
+
+      <div v-if="profile.entries.length" class="profile-list">
+        <div v-for="(entry, index) in profile.entries" :key="entry.id" class="profile-row">
+          <el-select
+            v-model="entry.category"
+            style="width: 110px"
+            :disabled="!llmReady || profileLoading || profileSaving"
+          >
+            <el-option
+              v-for="item in PROFILE_CATEGORIES"
+              :key="item.code"
+              :label="item.name"
+              :value="item.code"
+            />
+          </el-select>
+          <el-input
+            v-model="entry.content"
+            maxlength="500"
+            show-word-limit
+            placeholder="例如：常用取件点是南门菜鸟驿站"
+            :disabled="!llmReady || profileLoading || profileSaving"
+          />
+          <el-button
+            text
+            type="danger"
+            :disabled="!llmReady || profileLoading || profileSaving"
+            @click="removeProfileEntry(index)"
+          >
+            删除
+          </el-button>
+        </div>
+      </div>
+      <el-empty v-else description="还没有信息，添加一条吧" :image-size="60" />
+
+      <div class="actions" style="padding-top: 16px; border-top: 1px solid var(--line)">
+        <el-button
+          :disabled="!llmReady || profileLoading || profileSaving"
+          @click="addProfileEntry"
+        >
+          添加一条
+        </el-button>
+        <el-button
+          type="primary"
+          :loading="profileSaving"
+          :disabled="profileLoading || !llmReady"
+          @click="saveProfile"
+        >
+          保存信息库
+        </el-button>
+        <el-button
+          :loading="profileClearing"
+          :disabled="
+            profileLoading ||
+            profileSaving ||
+            !profileView ||
+            (profileView.entries.length === 0 && !profileView.enabled)
+          "
+          @click="clearProfile"
+        >
+          清除信息库
+        </el-button>
+        <span class="field-hint">
+          仅保存在本机
+          <span class="mono">{{ profileView?.storagePath || 'data/profile/用户.json' }}</span>
+        </span>
       </div>
     </div>
 
@@ -621,6 +1223,40 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--ink-soft, #475569);
+}
+
+.llm-test-result {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line, #e6ecea);
+  background: var(--surface, #f8fafb);
+  color: var(--muted, #64748b);
+  font-size: 12.5px;
+}
+
+.llm-test-result.is-ok {
+  border-color: var(--pine-border, #cbe5dc);
+  background: var(--pine-soft, #edf6f3);
+  color: var(--pine, #1b6b5a);
+}
+
+.profile-list {
+  margin-top: 12px;
+}
+
+.profile-row {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 700px) {
+  .profile-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 900px) {
