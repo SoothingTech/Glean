@@ -30,6 +30,7 @@ public class QqOfficialApiClient {
     private static final Logger log = LoggerFactory.getLogger(QqOfficialApiClient.class);
 
     private final IngestProperties properties;
+    private final QqOfficialCredentials credentials;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -37,24 +38,61 @@ public class QqOfficialApiClient {
 
     private volatile String accessToken;
     private volatile long accessTokenExpiresAt;
+    /** token 对应的 appId：页面登录换凭据后缓存必须失效 */
+    private volatile String accessTokenAppId;
 
-    public QqOfficialApiClient(IngestProperties properties, ObjectMapper objectMapper) {
+    public QqOfficialApiClient(IngestProperties properties,
+                               QqOfficialCredentials credentials,
+                               ObjectMapper objectMapper) {
         this.properties = properties;
+        this.credentials = credentials;
         this.objectMapper = objectMapper;
     }
 
+    /** 页面登录/退出后清空 token 缓存 */
+    public synchronized void invalidateToken() {
+        accessToken = null;
+        accessTokenExpiresAt = 0;
+        accessTokenAppId = null;
+    }
+
+    /**
+     * 登录前校验凭据：直接用传入的 AppID/AppSecret 换一次 token。
+     *
+     * <p>成功即写入缓存；平台返回业务错误时抛 {@link IllegalStateException}（消息含平台 code/message），
+     * 网络不可达等 IO 异常原样抛出，由调用方决定是阻断还是仅告警。
+     */
+    public synchronized String verifyCredentials(String appId, String appSecret) throws Exception {
+        String token = requestToken(appId, appSecret);
+        accessToken = token;
+        accessTokenAppId = appId;
+        return token;
+    }
     /** 取 access_token；缓存失效前 60 秒自动刷新 */
     public synchronized String accessToken() throws Exception {
+        if (!credentials.isConfigured()) {
+            throw new IllegalStateException("未登录：缺少 QQ 官方机器人 AppID / AppSecret");
+        }
+        String appId = credentials.appId();
+        String appSecret = credentials.appSecret();
         long now = System.currentTimeMillis();
-        if (accessToken != null && now + 60_000 < accessTokenExpiresAt) {
+        if (accessToken != null && appId.equals(accessTokenAppId) && now + 60_000 < accessTokenExpiresAt) {
             return accessToken;
         }
-        IngestProperties.QqOfficial cfg = properties.getQqOfficial();
+        String token = requestToken(appId, appSecret);
+        accessTokenAppId = appId;
+        return token;
+    }
+
+    /** 换 token 并写入过期时间；返回 access_token 本体 */
+    private String requestToken(String appId, String appSecret) throws Exception {
+        long now = System.currentTimeMillis();
+        String apiBase = properties.getQqOfficial().getApiBase();
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("appId", cfg.getAppId());
-        body.put("clientSecret", cfg.getAppSecret());
+        body.put("appId", appId);
+        body.put("clientSecret", appSecret);
         HttpRequest request = HttpRequest.newBuilder(
-                        URI.create(trimTrailingSlash(cfg.getApiBase()) + "/app/getAppAccessToken"))
+                        URI.create(trimTrailingSlash(apiBase) + "/app/getAppAccessToken"))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(
@@ -75,9 +113,8 @@ public class QqOfficialApiClient {
                 // 平台偶尔返回非数字，按默认 2 小时处理
             }
         }
-        accessToken = token.accessToken();
         accessTokenExpiresAt = now + expiresSeconds * 1000;
-        return accessToken;
+        return token.accessToken();
     }
 
     /** 被动回复一条纯文本；返回是否发送成功 */
@@ -109,7 +146,7 @@ public class QqOfficialApiClient {
                         request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                 if (response.statusCode() == 401 && attempt == 0) {
                     // token 被提前失效：清缓存重取一次
-                    accessToken = null;
+                    invalidateToken();
                     continue;
                 }
                 if (response.statusCode() / 100 == 2) {

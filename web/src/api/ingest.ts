@@ -10,6 +10,7 @@ import type {
   ManualIngestResult,
   MessageFragment,
   PrefilterPreviewResult,
+  QqOfficialLoginView,
   RetryItemView,
   ScreenshotBatchOcrResponse,
   SourceStatusView,
@@ -101,6 +102,33 @@ export function ingestQqOneBot(payload: {
   self_id?: string
 }): Promise<IngestResult> {
   return api({ url: '/ingest/bot/qq', method: 'post', data: payload })
+}
+
+/** QQ 官方机器人登录状态（采集页 QQBot 页签） */
+export function fetchQqOfficialLogin(): Promise<QqOfficialLoginView> {
+  return api({ url: '/ingest/qq-official', method: 'get' })
+}
+
+/**
+ * 登录 QQBot：AppID/AppSecret 只上行不回显；成功后网关立即重连。
+ * 平台校验失败返回 E1006，网络不可达时凭据仍会保存，失败原因见 state/lastError。
+ */
+export function loginQqOfficial(payload: {
+  appId: string
+  appSecret: string
+  bindPhone?: string
+}): Promise<QqOfficialLoginView> {
+  return api({ url: '/ingest/qq-official/login', method: 'post', data: payload, timeout: 20000 })
+}
+
+/** 退出登录：删除服务端凭据并断开 Gateway */
+export function logoutQqOfficial(): Promise<QqOfficialLoginView> {
+  return api({ url: '/ingest/qq-official/logout', method: 'post' })
+}
+
+/** 手动重连：沿用已保存的页面凭据或环境变量凭据 */
+export function reconnectQqOfficial(): Promise<QqOfficialLoginView> {
+  return api({ url: '/ingest/qq-official/reconnect', method: 'post' })
 }
 
 export function ingestWeChatILink(payload: {

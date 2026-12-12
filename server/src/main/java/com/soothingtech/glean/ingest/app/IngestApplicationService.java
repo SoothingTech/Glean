@@ -495,6 +495,12 @@ public class IngestApplicationService {
     }
 
     public IngestResult submitQqOneBot(UUID userId, QqOneBotEventRequest request) {
+        if (request == null || !request.looksLikeEvent()) {
+            // OneBot 客户端的 API 响应（status/retcode/message，无 post_type）不是消息，直接忽略
+            log.info("忽略非 OneBot 事件载荷（可能是客户端 API 响应）userId={} echo={}",
+                    userId, request == null ? null : request.echo());
+            return null;
+        }
         rateLimiter.check(userId);
         String msgType = request.resolvedMessageType();
         String groupId = request.resolvedGroupId();
@@ -967,7 +973,7 @@ public class IngestApplicationService {
         return switch (type) {
             case MANUAL -> "手动投递已就绪";
             case QQ -> "OneBot 适配器已就绪";
-            case QQ_OFFICIAL -> "QQ 官方转发入口已就绪（等待桥接进程推送）";
+            case QQ_OFFICIAL -> "未登录：在采集页登录 QQBot 后由平台 Gateway 推送消息";
             case WECHAT -> "微信 iLink 适配器已就绪";
             case NOTIFY -> "通知上报已就绪";
         };

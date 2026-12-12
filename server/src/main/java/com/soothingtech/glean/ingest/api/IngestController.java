@@ -16,6 +16,8 @@ import com.soothingtech.glean.ingest.api.dto.ManualIngestRequest;
 import com.soothingtech.glean.ingest.api.dto.ManualIngestResult;
 import com.soothingtech.glean.ingest.api.dto.NotificationBatchRequest;
 import com.soothingtech.glean.ingest.api.dto.PrefilterPreviewRequest;
+import com.soothingtech.glean.ingest.api.dto.QqOfficialLoginRequest;
+import com.soothingtech.glean.ingest.api.dto.QqOfficialLoginView;
 import com.soothingtech.glean.ingest.api.dto.QqOneBotEventRequest;
 import com.soothingtech.glean.ingest.api.dto.QqOfficialEventRequest;
 import com.soothingtech.glean.ingest.api.dto.RetryItemView;
@@ -23,6 +25,7 @@ import com.soothingtech.glean.ingest.api.dto.SourceStatusView;
 import com.soothingtech.glean.ingest.api.dto.UpdateSourceStatusRequest;
 import com.soothingtech.glean.ingest.api.dto.WeChatILinkEventRequest;
 import com.soothingtech.glean.ingest.app.IngestApplicationService;
+import com.soothingtech.glean.ingest.app.QqOfficialLoginService;
 import com.soothingtech.glean.ingest.domain.SourceType;
 import com.soothingtech.glean.ingest.facade.IngestResult;
 import com.soothingtech.glean.ingest.facade.MessageFragment;
@@ -70,10 +73,14 @@ public class IngestController {
 
     private final IngestApplicationService service;
     private final IngestProperties properties;
+    private final QqOfficialLoginService qqOfficialLoginService;
 
-    public IngestController(IngestApplicationService service, IngestProperties properties) {
+    public IngestController(IngestApplicationService service,
+                            IngestProperties properties,
+                            QqOfficialLoginService qqOfficialLoginService) {
         this.service = service;
         this.properties = properties;
+        this.qqOfficialLoginService = qqOfficialLoginService;
     }
 
     private void verifyBotSecret(String provided) {
@@ -214,6 +221,39 @@ public class IngestController {
             }
         }
         return ApiResponse.ok(service.submitQqOfficial(service.resolveQqOfficialUserId(), request));
+    }
+
+    /** QQ 官方机器人登录状态（采集页 QQBot 状态卡） */
+    @GetMapping("/qq-official")
+    public ApiResponse<QqOfficialLoginView> qqOfficialLoginStatus(
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(qqOfficialLoginService.status(principal.userId()));
+    }
+
+    /**
+     * QQ 官方机器人登录：保存 AppID/AppSecret（加密落库）并用其直连平台 Gateway。
+     *
+     * <p>需 L2 授权；AppSecret 只进不出，响应里只有末四位。
+     */
+    @PostMapping("/qq-official/login")
+    public ApiResponse<QqOfficialLoginView> qqOfficialLogin(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody QqOfficialLoginRequest request) {
+        return ApiResponse.ok(qqOfficialLoginService.login(principal.userId(), request));
+    }
+
+    /** QQ 官方机器人退出登录：删除凭据并断开 Gateway */
+    @PostMapping("/qq-official/logout")
+    public ApiResponse<QqOfficialLoginView> qqOfficialLogout(
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(qqOfficialLoginService.logout(principal.userId()));
+    }
+
+    /** QQ 官方机器人手动重连：沿用已保存凭据或环境变量凭据 */
+    @PostMapping("/qq-official/reconnect")
+    public ApiResponse<QqOfficialLoginView> qqOfficialReconnect(
+            @AuthenticationPrincipal AuthPrincipal principal) {
+        return ApiResponse.ok(qqOfficialLoginService.reconnect(principal.userId()));
     }
 
     /** 微信 iLink / ClawBot 回调入口（需 L2 授权） */

@@ -23,4 +23,12 @@ public class UserFacadeImpl implements UserFacade {
         }
         return users.findByPhone(phone.trim()).map(user -> user.getId());
     }
+
+    @Override
+    public Optional<String> findPhoneByUserId(UUID userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return users.findById(userId).map(user -> user.getPhone());
+    }
 }

@@ -138,3 +138,23 @@ Content-Type: application/json
     "author": { "id": "member-openid-009", "member_openid": "member-openid-009" }
   }
 }
+
+### 13. QQBot 登录状态（采集页 QQBot 页签，需 L1）
+GET {{host}}/ingest/qq-official
+Authorization: Bearer {{access_token}}
+
+### 14. QQBot 登录并连接（需 L2；AppSecret 只进不出）
+# 平台校验失败返回 400 / E1006；网络不可达时仍会保存凭据，失败原因见 state / lastError。
+POST {{host}}/ingest/qq-official/login
+Authorization: Bearer {{access_token}}
+Content-Type: application/json
+
+{
+  "appId": "{{qq_app_id}}",
+  "appSecret": "{{qq_app_secret}}",
+  "bindPhone": "13800000000"
+}
+
+### 15. QQBot 退出登录（删除凭据并断开 Gateway）
+POST {{host}}/ingest/qq-official/logout
+Authorization: Bearer {{access_token}}

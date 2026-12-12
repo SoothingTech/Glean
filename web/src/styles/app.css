@@ -532,6 +532,11 @@ button:focus-visible,
   color: var(--ink);
 }
 
+/* 采集台两张主卡片：标题略大且保持一致 */
+.g-card__title.ingest-card-title {
+  font-size: 18px;
+}
+
 .g-card__sub {
   margin-top: 4px;
   font-size: 12px;
@@ -754,6 +759,16 @@ button:focus-visible,
   color: var(--ink);
 }
 
+.channel-tab.is-disabled {
+  color: var(--muted);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.channel-tab.is-disabled:hover {
+  color: var(--muted);
+}
+
 .channel-tab.is-active {
   background: var(--paper);
   color: var(--ink);
@@ -966,6 +981,34 @@ button:focus-visible,
 
 .preset-chip:hover {
   border-color: var(--pine-border);
+  background: var(--pine-soft);
+  color: var(--pine);
+}
+
+/* 文本粘贴：单条示例 + 轮换按钮 */
+.submode-example {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.example-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.example-refresh:hover,
+.example-refresh:focus-visible {
   background: var(--pine-soft);
   color: var(--pine);
 }
@@ -1802,4 +1845,60 @@ button:focus-visible,
     animation-duration: 0.001ms !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* 片段列表右上角的筛选/刷新工具条：图标按钮与下拉框共用一条中心线 */
+.fragment-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 片段列表右上角：无边框的方形刷新图标（悬停才出现浅底） */
+.fragment-refresh-btn.el-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-soft);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  align-self: center;
+}
+
+.fragment-refresh-btn.el-button:hover,
+.fragment-refresh-btn.el-button:focus-visible {
+  border: none;
+  background: var(--pine-soft);
+  color: var(--pine);
+}
+
+/* QQBot 说明弹层：能收到哪些消息 */
+.qqbot-scope-list {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.qqbot-scope-list li {
+  list-style: disc;
+}
+
+.qqbot-scope-list strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.fragment-refresh-btn.el-button + .el-button {
+  margin-left: 0;
 }

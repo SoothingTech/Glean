@@ -15,7 +15,7 @@ const router = createRouter({
       path: '/',
       component: () => import('@/layouts/AppShell.vue'),
       children: [
-        { path: '', redirect: '/ingest' },
+        { path: '', redirect: '/calendar' },
         {
           path: 'inbox',
           name: 'inbox',
@@ -49,7 +49,7 @@ const router = createRouter({
         { path: 'audit', redirect: '/ingest' },
       ],
     },
-    { path: '/:pathMatch(.*)*', redirect: '/ingest' },
+    { path: '/:pathMatch(.*)*', redirect: '/calendar' },
   ],
 })
 
@@ -59,7 +59,7 @@ router.beforeEach((to) => {
     return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
   }
   if (to.name === 'login' && auth.signedIn) {
-    return { path: '/ingest' }
+    return { path: '/calendar' }
   }
   return true
 })

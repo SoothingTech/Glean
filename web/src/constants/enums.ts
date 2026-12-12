@@ -23,7 +23,7 @@ export const SOURCE_TYPE_META: Record<
   QQ_OFFICIAL: {
     code: 'QQ_OFFICIAL',
     label: 'QQ 官方',
-    desc: 'QQ 开放平台官方机器人事件（DSH 等桥接进程转发）',
+    desc: 'QQ 开放平台官方机器人（采集页登录后 Gateway 直连）',
     requiredLevel: 'L2',
   },
   WECHAT: {

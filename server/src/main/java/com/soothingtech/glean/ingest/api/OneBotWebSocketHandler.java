@@ -5,7 +5,6 @@ import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.ingest.api.dto.QqOneBotEventRequest;
 import com.soothingtech.glean.ingest.app.IngestApplicationService;
 import com.soothingtech.glean.ingest.domain.SourceType;
-import com.soothingtech.glean.ingest.facade.IngestResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.core.Authentication;
@@ -17,8 +16,6 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * OneBot 11 反向 WebSocket 接入端点（/ws/onebot，5.7.3.3 第 215 行）。
@@ -103,51 +100,23 @@ public class OneBotWebSocketHandler extends TextWebSocketHandler {
         try {
             event = objectMapper.readValue(message.getPayload(), QqOneBotEventRequest.class);
         } catch (RuntimeException e) {
-            sendReply(session, Map.of("status", "failed", "retcode", 1400, "message", "JSON 格式不合法"));
+            log.warn("OneBot 事件 JSON 格式不合法，忽略 sessionId={}", session.getId(), e);
             return;
         }
 
         if ("meta_event".equalsIgnoreCase(event.postType())) {
             ingestService.markSourceConnected(principal.userId(), SourceType.QQ);
-            sendReply(session, buildAck("ok", 0, Map.of("heartbeat", true), event.echo()));
             return;
         }
 
         try {
-            IngestResult result = ingestService.submitQqOneBot(principal.userId(), event);
-            sendReply(session, buildAck("ok", 0, result, event.echo()));
+            ingestService.submitQqOneBot(principal.userId(), event);
         } catch (BizException ex) {
-            sendReply(session, buildError(ex.getCode(), ex.getMessage(), event.echo()));
+            log.warn("OneBot 消息入库失败 code={} message={}", ex.getCode(), ex.getMessage());
+        } catch (RuntimeException ex) {
+            // 单条消息处理失败不应断开整条反向 WS；保留连接等待后续消息
+            log.warn("OneBot 消息处理异常 sessionId={}", session.getId(), ex);
         }
-    }
-
-    private void sendReply(WebSocketSession session, Object body) throws IOException {
-        if (session.isOpen()) {
-            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(body)));
-        }
-    }
-
-    private static Map<String, Object> buildAck(String status, int retcode, Object data, String echo) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("status", status);
-        map.put("retcode", retcode);
-        map.put("data", data);
-        if (echo != null) {
-            map.put("echo", echo);
-        }
-        return map;
-    }
-
-    private static Map<String, Object> buildError(String code, String message, String echo) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("status", "failed");
-        map.put("retcode", 1403);
-        map.put("code", code);
-        map.put("message", message);
-        if (echo != null) {
-            map.put("echo", echo);
-        }
-        return map;
     }
 
     private static AuthPrincipal extractPrincipal(WebSocketSession session) {

@@ -5,20 +5,22 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   analyzeScreenshots,
   deleteFragment,
-  dispatchSource,
   fetchAttachmentBlob,
   fetchExternalStatus,
   fetchIngestStats,
+  fetchQqOfficialLogin,
   ingestManualJson,
   ingestManualMultipart,
   ingestNotificationBatch,
-  ingestQqOneBot,
   ingestWeChatILink,
   listFragments,
   listIngestSources,
   listLexicon,
   listRetries,
+  loginQqOfficial,
+  logoutQqOfficial,
   previewPrefilter,
+  reconnectQqOfficial,
   retryIngest,
   transcribeAudio,
   updateIngestSourceStatus,
@@ -40,6 +42,7 @@ import type {
   ManualIngestResult,
   MessageFragment,
   PrefilterPreviewResult,
+  QqOfficialLoginView,
   RetryItemView,
   ScreenshotBatchOcrResponse,
   ScreenshotChatTurn,
@@ -48,6 +51,8 @@ import type {
 } from '@/types/api'
 
 const MAX_IMAGES = 5
+/** 已采集片段的每页条数；10 秒自动刷新只覆盖首屏，避免打断「加载更多」 */
+const FRAGMENT_PAGE_SIZE = 12
 // 上限来自 /config/client（后端 glean.ingest.max-*-mb），前端不再写死；
 // 拉取失败或未声明时回落到与后端默认值一致的 10 / 20 MB
 const clientConfig = useClientConfigStore()
@@ -72,6 +77,8 @@ interface ChannelConfig {
   fallbackRequired: ConsentLevel
   desc: string
   techSpecs: Array<{ label: string; value: string }>
+  /** 暂未开放的通道：置灰、不可点击 */
+  disabled?: boolean
 }
 
 const CHANNEL_CONFIGS: ChannelConfig[] = [
@@ -91,14 +98,14 @@ const CHANNEL_CONFIGS: ChannelConfig[] = [
   },
   {
     tab: 'qq',
-    sourceId: 'QQ',
-    label: 'QQ 机器人',
+    sourceId: 'QQ_OFFICIAL',
+    label: 'QQBot',
     levelBadge: 'L2',
     fallbackRequired: 'L2',
-    desc: '接入 OneBot 11 群聊与单聊消息，支持群白名单过滤',
+    desc: '群@消息与单聊消息将自动进入采集',
     techSpecs: [
-      { label: 'HTTP 回调', value: 'POST /api/v1/ingest/bot/qq' },
-      { label: '反向 WS', value: '/ws/onebot' },
+      { label: '登录接口', value: 'POST /api/v1/ingest/qq-official/login' },
+      { label: '事件入口', value: 'POST /api/v1/ingest/bot/qq-official' },
     ],
   },
   {
@@ -107,8 +114,9 @@ const CHANNEL_CONFIGS: ChannelConfig[] = [
     label: '微信 iLink',
     levelBadge: 'L2',
     fallbackRequired: 'L2',
-    desc: '适配 ClawBot / iLink 通道消息回调，支持按 msgid 幂等去重',
+    desc: '暂未开放：等 iLink 回调联调通过后再上线',
     techSpecs: [{ label: 'HTTP 回调', value: 'POST /api/v1/ingest/bot/wechat' }],
+    disabled: true,
   },
   {
     tab: 'notify',
@@ -116,8 +124,9 @@ const CHANNEL_CONFIGS: ChannelConfig[] = [
     label: '通知栏上报',
     levelBadge: 'L3',
     fallbackRequired: 'L3',
-    desc: '接收通知栏批量上报（单批 ≤ 50 条），按包名白名单过滤',
+    desc: '暂未开放：需要端侧（手机/桌面）通知监听程序接入后才会上报',
     techSpecs: [{ label: '批量接口', value: 'POST /api/v1/ingest/notification' }],
+    disabled: true,
   },
 ]
 
@@ -150,6 +159,14 @@ const MANUAL_PRESETS = [
   },
 ]
 
+/** 文本粘贴只展示一条示例，刷新按钮轮换到下一条 */
+const presetIndex = ref(0)
+const currentPreset = computed(() => MANUAL_PRESETS[presetIndex.value] ?? MANUAL_PRESETS[0])
+
+function refreshPreset() {
+  presetIndex.value = (presetIndex.value + 1) % MANUAL_PRESETS.length
+}
+
 const auth = useAuthStore()
 const router = useRouter()
 
@@ -167,7 +184,8 @@ const fragmentCursor = ref<string | null>(null)
 const loadingFragments = ref(true)
 const loadingMoreFragments = ref(false)
 const filterSource = ref<SourceType | ''>('')
-const filterPrefiltered = ref<boolean | ''>('')
+/** 默认只展示进入待办流的片段，已过滤（闲聊/非待办）默认隐藏 */
+const filterPrefiltered = ref<boolean | ''>(true)
 const expandedFingerprints = ref<Record<string, boolean>>({})
 
 const lastResult = ref<ManualIngestResult | IngestResult | null>(null)
@@ -203,6 +221,8 @@ const speechSupported =
   typeof window !== 'undefined' &&
   ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
 const listening = ref(false)
+/** 语音：ASR 出结果后才展示说话人/场景/正文，与截图识别的合并卡片同思路 */
+const voiceReady = ref(false)
 
 interface SpeechResultLike {
   readonly isFinal: boolean
@@ -237,15 +257,151 @@ let speechIgnoreBeforeIndex = 0
 let speechResultCount = 0
 let speechRestartTimer: ReturnType<typeof setTimeout> | null = null
 
-// QQ OneBot 表单
-const qqForm = reactive({
-  messageType: 'group',
-  groupId: '123456789',
-  userId: '20260001',
-  messageId: '',
-  rawMessage: '[CQ:at,qq=10001] 周五下午三点前到菜鸟驿站取快递，取件码 8-2-1234',
+// QQBot 登录（QQ 开放平台官方机器人）
+const QQ_OPEN_PLATFORM_URL = 'https://q.qq.com/'
+const qqLogin = ref<QqOfficialLoginView | null>(null)
+const qqLoginForm = reactive({ appId: '', appSecret: '', bindPhone: '' })
+const qqLoggingIn = ref(false)
+const qqReconnecting = ref(false)
+let qqLoginPollTimer: ReturnType<typeof setInterval> | null = null
+
+const qqConnected = computed(() => qqLogin.value?.state === 'ONLINE')
+
+/** 有页面凭据，或由环境变量凭据连上时，展示只读的凭据概览而不是空白表单 */
+const qqHasCredential = computed(
+  () => Boolean(qqLogin.value?.loggedIn) || qqLogin.value?.mode === 'ENV',
+)
+
+/** 顶部通道横幅的状态文案：QQBot 只看真实连接状态 */
+const bannerPillText = computed(() => {
+  if (activeTab.value === 'qq') {
+    return qqConnected.value ? '已连接' : '未连接'
+  }
+  const s = activeSourceStatus.value
+  if (!s) return '运行中'
+  if (s.status === 'DISABLED' || s.status === 'OFFLINE') return '已停用'
+  if (s.status === 'UNAUTHORIZED') return `未开启 · 需 ${s.requiredLevel}`
+  if (s.status === 'READY') return '已启用'
+  return '运行中'
 })
-const submittingQq = ref(false)
+
+const bannerPillClass = computed(() => {
+  if (activeTab.value === 'qq') {
+    return qqConnected.value ? { 'pill--brand': true } : { 'pill--warn': true }
+  }
+  const s = activeSourceStatus.value
+  return {
+    'pill--brand': !s || s.status === 'CONNECTED' || s.status === 'ONLINE' || s.status === 'READY',
+    'pill--warn': s?.status === 'DISABLED' || s?.status === 'OFFLINE',
+  }
+})
+
+function stopQqLoginPoll() {
+  if (qqLoginPollTimer) {
+    clearInterval(qqLoginPollTimer)
+    qqLoginPollTimer = null
+  }
+}
+
+/** 连接中每 3 秒刷新一次状态，直到 ONLINE / FAILED / DISCONNECTED */
+function ensureQqLoginPoll() {
+  stopQqLoginPoll()
+  if (qqLogin.value?.state !== 'CONNECTING') return
+  qqLoginPollTimer = setInterval(async () => {
+    try {
+      qqLogin.value = await fetchQqOfficialLogin()
+    } catch {
+      // 轮询失败不打扰用户，下一次继续
+    }
+    if (qqLogin.value?.state !== 'CONNECTING') {
+      stopQqLoginPoll()
+      await refreshOverview()
+    }
+  }, 3000)
+}
+
+async function loadQqLogin() {
+  try {
+    qqLogin.value = await fetchQqOfficialLogin()
+    ensureQqLoginPoll()
+  } catch {
+    // 未登录或接口不可用时保持默认未登录态
+  }
+}
+
+async function submitQqLogin() {
+  const appId = qqLoginForm.appId.trim()
+  const appSecret = qqLoginForm.appSecret.trim()
+  if (!/^\d{5,32}$/.test(appId)) {
+    ElMessage.warning('AppID 应为 5–32 位数字（QQ 开放平台机器人 AppID）')
+    return
+  }
+  if (appSecret.length < 8) {
+    ElMessage.warning('AppSecret 长度不足 8 位，请检查是否复制完整')
+    return
+  }
+  qqLoggingIn.value = true
+  try {
+    qqLogin.value = await loginQqOfficial({
+      appId,
+      appSecret,
+      bindPhone: qqLoginForm.bindPhone.trim() || undefined,
+    })
+    qqLoginForm.appSecret = ''
+    ElMessage.success('已保存登录凭据，正在连接 QQ 官方 Gateway')
+    ensureQqLoginPoll()
+    await refreshOverview()
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    qqLoggingIn.value = false
+  }
+}
+
+/** 手动重连：沿用已保存的凭据（页面登录或环境变量），只重置 Gateway 连接 */
+async function reconnectQqBot() {
+  qqReconnecting.value = true
+  try {
+    qqLogin.value = await reconnectQqOfficial()
+    ElMessage.success('已发起重连，正在连接 QQ 官方 Gateway')
+    ensureQqLoginPoll()
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    qqReconnecting.value = false
+  }
+}
+
+async function qqLogout() {  try {
+    await ElMessageBox.confirm(
+      '退出登录会删除服务端保存的 AppID / AppSecret 并断开 Gateway，机器人将不再接收消息。',
+      '退出 QQBot 登录',
+      { type: 'warning', confirmButtonText: '退出登录', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    qqLogin.value = await logoutQqOfficial()
+    qqLoginForm.appSecret = ''
+    stopQqLoginPoll()
+    ElMessage.success('已退出 QQBot 登录')
+    await refreshOverview()
+  } catch (error) {
+    notifyError(error)
+  }
+}
+
+// 切到 QQBot 页签时刷新一次真实连接状态（其它页签不轮询）
+watch(activeTab, (tab) => {
+  if (tab === 'qq') void loadQqLogin()
+})
+
+/** 只读信息框：点一下全选，方便复制 AppID */
+function selectInputText(event: FocusEvent) {
+  const target = event.target as HTMLInputElement | null
+  target?.select()
+}
 
 // 微信 iLink 表单
 const wechatForm = reactive({
@@ -303,6 +459,9 @@ const activeChannelConfig = computed(
 const activeSourceStatus = computed<SourceStatusView | null>(
   () => sourceMap.value[activeChannelConfig.value.sourceId] ?? null,
 )
+
+/** 通知栏上报需要 L3（通知感知）；未授权时禁用提交并引导开启 */
+const notifyAuthorized = computed(() => sourceMap.value.NOTIFY?.authorized === true)
 
 const lexiconGroups = computed(() => {
   const groups: Record<string, LexiconItemView[]> = {}
@@ -370,6 +529,11 @@ function statusForConfig(cfg: ChannelConfig) {
   }
 }
 
+function selectChannelTab(cfg: ChannelConfig) {
+  if (cfg.disabled) return
+  activeTab.value = cfg.tab
+}
+
 function goToConsentTarget(level: ConsentLevel) {
   void router.push({ name: 'consent', query: { target: level } })
 }
@@ -407,6 +571,7 @@ async function onAudioFileChange(event: Event) {
   }
 
   transcribingAudio.value = true
+  voiceReady.value = false
   try {
     const fd = new FormData()
     fd.append('file', file)
@@ -416,6 +581,7 @@ async function onAudioFileChange(event: Event) {
       return
     }
     manualForm.text = res.text.trim()
+    voiceReady.value = true
     await runPrefilterPreview()
     ElMessage.success(`语音转写完成（耗时 ${(res.elapsedMs / 1000).toFixed(1)}s），已回填文本框`)
   } catch (error) {
@@ -692,6 +858,9 @@ function stopSpeechInput(commit = true) {
   }
   if (commit) {
     manualForm.text = joinSpeechText(speechBaseText, speechFinalText)
+    if (manualForm.text.trim()) {
+      voiceReady.value = true
+    }
     speechBaseText = ''
     speechFinalText = ''
     void runPrefilterPreview()
@@ -741,6 +910,10 @@ function startSpeechInput() {
     }
     speechInterimText = interim
     manualForm.text = joinSpeechText(joinSpeechText(speechBaseText, speechFinalText), interim)
+    if (speechFinalText) {
+      // 拿到已确认的识别结果，才展示说话人/场景/正文
+      voiceReady.value = true
+    }
     void runPrefilterPreview()
   }
 
@@ -801,6 +974,10 @@ function handleSpeechManualEdit() {
 }
 
 function onSpeechTextInput() {
+  // 正文被清空时回到初始态：隐藏说话人 / 场景 / 正文，等待下一次录音或听写
+  if (!manualForm.text.trim()) {
+    voiceReady.value = false
+  }
   void runPrefilterPreview()
   handleSpeechManualEdit()
 }
@@ -896,29 +1073,6 @@ async function submitManual() {
   }
 }
 
-async function submitQq() {
-  submittingQq.value = true
-  lastBatchResult.value = null
-  try {
-    const result = await ingestQqOneBot({
-      post_type: 'message',
-      message_type: qqForm.messageType,
-      group_id: qqForm.messageType === 'group' ? qqForm.groupId : undefined,
-      user_id: qqForm.userId,
-      message_id: qqForm.messageId || `qq-${Date.now()}`,
-      raw_message: qqForm.rawMessage,
-    })
-    lastResult.value = result
-    showResultToast(result)
-    await Promise.all([refreshOverview(), loadFragments(true)])
-  } catch (error) {
-    notifyError(error)
-    await refreshRetries()
-  } finally {
-    submittingQq.value = false
-  }
-}
-
 async function submitWeChat() {
   submittingWechat.value = true
   lastBatchResult.value = null
@@ -942,6 +1096,10 @@ async function submitWeChat() {
 }
 
 async function submitNotifyBatch() {
+  if (!notifyAuthorized.value) {
+    ElMessage.warning('通知栏上报需要 L3 通知感知授权，请先在「权限控制」中开启')
+    return
+  }
   submittingNotify.value = true
   lastResult.value = null
   try {
@@ -985,14 +1143,6 @@ async function toggleBotOnline(source: SourceStatusView) {
     const updated = await updateIngestSourceStatus(source.sourceId, !source.online)
     ElMessage.success(`${updated.label} 通道已${updated.online ? '恢复上线' : '设为离线'}`)
     await refreshOverview()
-  } catch (error) {
-    notifyError(error)
-  }
-}
-
-async function testUnsupportedSource() {
-  try {
-    await dispatchSource({ sourceType: 'TELEGRAM', text: '明天交电费' })
   } catch (error) {
     notifyError(error)
   }
@@ -1086,11 +1236,19 @@ async function refreshRetries() {
   }
 }
 
-async function loadFragments(reset = false) {
+/**
+ * 加载片段列表。
+ *
+ * @param reset  回到首屏（清空已加载的分页）
+ * @param silent 后台刷新：不闪空列表、不弹错误提示，供 10 秒轮询与手动刷新复用
+ */
+async function loadFragments(reset = false, silent = false) {
   if (reset) {
-    fragments.value = []
-    fragmentCursor.value = null
-    loadingFragments.value = true
+    if (!silent) {
+      fragments.value = []
+      fragmentCursor.value = null
+      loadingFragments.value = true
+    }
   } else {
     loadingMoreFragments.value = true
   }
@@ -1099,17 +1257,43 @@ async function loadFragments(reset = false) {
       sourceId: filterSource.value,
       prefiltered: filterPrefiltered.value,
       cursor: fragmentCursor.value ?? undefined,
-      limit: 12,
+      limit: FRAGMENT_PAGE_SIZE,
     })
     fragments.value = reset ? page.items : [...fragments.value, ...page.items]
     fragmentCursor.value = page.nextCursor
   } catch (error) {
-    notifyError(error)
+    // 后台轮询失败不打扰用户，下一次继续
+    if (!silent) notifyError(error)
   } finally {
     loadingFragments.value = false
     loadingMoreFragments.value = false
   }
 }
+
+/** 手动刷新：片段列表 + 顶部统计（"已采集 N 条"）一起更新 */
+async function refreshFragments() {
+  await Promise.all([loadFragments(true), refreshOverview()])
+}
+
+/**
+ * 每 5 分钟自动刷新首屏片段。
+ *
+ * 跳过三种情况：页面在后台、正在加载、用户已点过「加载更多」（避免把列表打回第一页）。
+ */
+function autoRefreshFragments() {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+    return
+  }
+  if (loadingFragments.value || loadingMoreFragments.value) {
+    return
+  }
+  if (fragments.value.length > FRAGMENT_PAGE_SIZE) {
+    return
+  }
+  void loadFragments(true, true)
+}
+
+let fragmentPollTimer: ReturnType<typeof setInterval> | null = null
 
 function sourceLabel(code: SourceType) {
   return SOURCE_TYPE_META[code]?.label ?? code
@@ -1149,16 +1333,24 @@ onMounted(async () => {
     loadFragments(true),
     refreshRetries(),
     loadExternalStatus(),
+    loadQqLogin(),
     listLexicon()
       .then((res) => {
         lexicon.value = res
       })
       .catch(() => {}),
   ])
+  // 每 5 分钟自动刷新首屏片段（页面隐藏/正在加载/已展开分页时自动跳过）
+  fragmentPollTimer = setInterval(autoRefreshFragments, 5 * 60 * 1000)
 })
 
 onBeforeUnmount(() => {
   stopSpeechInput(false)
+  stopQqLoginPoll()
+  if (fragmentPollTimer) {
+    clearInterval(fragmentPollTimer)
+    fragmentPollTimer = null
+  }
   for (const item of uploadedImages.value) {
     URL.revokeObjectURL(item.thumbUrl)
   }
@@ -1233,7 +1425,7 @@ onBeforeUnmount(() => {
     <!-- 快速投递（融合通道状态、计数、权限入口与投递表单） -->
     <div class="g-card">
       <div class="g-card__head">
-        <h2 class="g-card__title">快速投递</h2>
+        <h2 class="g-card__title ingest-card-title">快速投递</h2>
         <div class="channel-tabs" role="tablist" aria-label="采集通道">
           <button
             v-for="cfg in CHANNEL_CONFIGS"
@@ -1241,12 +1433,17 @@ onBeforeUnmount(() => {
             type="button"
             role="tab"
             class="channel-tab"
-            :class="{ 'is-active': activeTab === cfg.tab }"
+            :class="{ 'is-active': activeTab === cfg.tab, 'is-disabled': cfg.disabled }"
             :aria-selected="activeTab === cfg.tab"
-            @click="activeTab = cfg.tab"
+            :disabled="cfg.disabled"
+            :title="cfg.disabled ? '暂未开放' : undefined"
+            @click="selectChannelTab(cfg)"
           >
             <span>{{ cfg.label }}</span>
-            <template v-if="statusForConfig(cfg).status === 'CONNECTED' || statusForConfig(cfg).status === 'ONLINE'">
+            <template v-if="cfg.disabled">
+              <span class="channel-tab__badge">暂未开放</span>
+            </template>
+            <template v-else-if="statusForConfig(cfg).status === 'CONNECTED' || statusForConfig(cfg).status === 'ONLINE'">
               <span class="channel-tab__dot" aria-label="运行中" />
             </template>
             <template v-else-if="statusForConfig(cfg).status === 'READY'">
@@ -1275,28 +1472,9 @@ onBeforeUnmount(() => {
         }"
       >
         <div class="channel-banner__left">
-          <span
-            class="pill"
-            :class="{
-              'pill--brand':
-                !activeSourceStatus ||
-                activeSourceStatus.status === 'CONNECTED' ||
-                activeSourceStatus.status === 'ONLINE' ||
-                activeSourceStatus.status === 'READY',
-              'pill--warn':
-                activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE',
-            }"
-          >
+          <span class="pill" :class="bannerPillClass">
             <span class="pill__dot" />
-            {{
-              activeSourceStatus?.status === 'DISABLED' || activeSourceStatus?.status === 'OFFLINE'
-                ? '已停用'
-                : activeSourceStatus?.status === 'UNAUTHORIZED'
-                  ? `未开启 · 需 ${activeSourceStatus.requiredLevel}`
-                  : activeSourceStatus?.status === 'READY'
-                    ? '已启用'
-                    : '运行中'
-            }}
+            {{ bannerPillText }}
           </span>
 
           <span class="channel-banner__desc">
@@ -1311,35 +1489,57 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="info-trigger"
-                aria-label="查看接口与通道参数"
-                title="查看接口与通道参数"
+                :aria-label="activeTab === 'qq' ? '查看 QQBot 能收到哪些消息' : '查看接口与通道参数'"
+                :title="activeTab === 'qq' ? '查看 QQBot 能收到哪些消息' : '查看接口与通道参数'"
               >
                 i
               </button>
             </template>
             <div class="tech-spec-box">
-              <div style="font-size: 12px; font-weight: 600; color: var(--ink)">
-                {{ activeChannelConfig.label }} · 接入参数
-              </div>
-              <div
-                v-for="spec in activeChannelConfig.techSpecs"
-                :key="spec.label"
-                class="tech-spec-item"
-              >
-                <div>
-                  <div style="font-size: 11px; color: var(--muted)">{{ spec.label }}</div>
-                  <div class="tech-spec-item__code">{{ spec.value }}</div>
+              <template v-if="activeTab === 'qq'">
+                <div style="font-size: 12px; font-weight: 600; color: var(--ink)">
+                  QQBot · 能收到哪些消息
                 </div>
-                <el-button
-                  v-if="spec.value.includes('/')"
-                  link
-                  type="primary"
-                  size="small"
-                  @click="copyToClipboard(spec.value, `已复制 ${spec.label}`)"
+                <ul class="qqbot-scope-list">
+                  <li>
+                    <strong>单聊</strong>：任何人私聊机器人，消息直接进入采集
+                  </li>
+                  <li>
+                    <strong>群聊 @</strong>：机器人在群里被 @ 时收到；没 @ 的群消息不会进来
+                  </li>
+                  <li>
+                    <strong>群聊全量消息</strong>：需在 QQ 开放平台额外开通
+                    <span class="mono">GROUP_MESSAGE_CREATE</span> 权限，否则只能收到 @ 消息
+                  </li>
+                  <li>
+                    <strong>不接收</strong>：好友添加、机器人进群/退群等非消息事件，会被自动忽略
+                  </li>
+                </ul>
+              </template>
+              <template v-else>
+                <div style="font-size: 12px; font-weight: 600; color: var(--ink)">
+                  {{ activeChannelConfig.label }} · 接入参数
+                </div>
+                <div
+                  v-for="spec in activeChannelConfig.techSpecs"
+                  :key="spec.label"
+                  class="tech-spec-item"
                 >
-                  复制
-                </el-button>
-              </div>
+                  <div>
+                    <div style="font-size: 11px; color: var(--muted)">{{ spec.label }}</div>
+                    <div class="tech-spec-item__code">{{ spec.value }}</div>
+                  </div>
+                  <el-button
+                    v-if="spec.value.includes('/')"
+                    link
+                    type="primary"
+                    size="small"
+                    @click="copyToClipboard(spec.value, `已复制 ${spec.label}`)"
+                  >
+                    复制
+                  </el-button>
+                </div>
+              </template>
             </div>
           </el-popover>
         </div>
@@ -1347,15 +1547,10 @@ onBeforeUnmount(() => {
         <div class="channel-banner__right">
           <span>
             已采集 <strong class="mono" style="color: var(--ink)">{{ activeSourceStatus?.fragmentCount ?? 0 }}</strong> 条
-            · 最低 {{ activeSourceStatus?.requiredLevel ?? activeChannelConfig.levelBadge }}
           </span>
 
           <el-button
-            v-if="
-              activeSourceStatus &&
-              activeSourceStatus.authorized &&
-              (activeSourceStatus.sourceId === 'QQ' || activeSourceStatus.sourceId === 'WECHAT')
-            "
+            v-if="activeSourceStatus && activeSourceStatus.authorized && activeSourceStatus.sourceId === 'WECHAT'"
             size="small"
             plain
             @click="toggleBotOnline(activeSourceStatus)"
@@ -1408,30 +1603,43 @@ onBeforeUnmount(() => {
               {{ mode.label }}
             </button>
           </div>
-          <span class="field-hint">
-            <template v-if="manualForm.channel === 'TEXT'">输入或粘贴待办文本，系统自动脱敏并筛选待办线索</template>
-            <template v-else-if="manualForm.channel === 'OCR'">上传或粘贴 1–5 张截图，自动识别合并文本并默认加密留存原图</template>
+
+          <div v-if="manualForm.channel === 'TEXT'" class="submode-example">
+            <button type="button" class="preset-chip" @click="applyPreset(currentPreset)">
+              {{ currentPreset.label }}
+            </button>
+            <button
+              type="button"
+              class="example-refresh"
+              title="换一个示例"
+              aria-label="换一个示例"
+              @click="refreshPreset"
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+          </div>
+
+          <span v-else class="field-hint">
+            <template v-if="manualForm.channel === 'OCR'">上传或粘贴 1–5 张截图，自动识别合并文本并默认加密留存原图</template>
             <template v-else>支持上传录音自动转写（≤ {{ maxAudioMb }} MB）、浏览器听写或直接输入文本</template>
           </span>
         </div>
 
         <!-- TEXT -->
         <template v-if="manualForm.channel === 'TEXT'">
-          <div class="preset-row">
-            <button
-              v-for="p in MANUAL_PRESETS"
-              :key="p.label"
-              type="button"
-              class="preset-chip"
-              @click="applyPreset(p)"
-            >
-              {{ p.label }}
-            </button>
-            <el-button size="small" link type="primary" @click="testUnsupportedSource">
-              验证未支持来源（E1001）
-            </el-button>
-          </div>
-
           <div class="stack field-grid-2">
             <div>
               <label class="input-label">发送者</label>
@@ -1469,7 +1677,6 @@ onBeforeUnmount(() => {
                   @change="onFileChange"
                 />
                 <el-button
-                  size="small"
                   :disabled="uploadedImages.length >= MAX_IMAGES || !externalReadyFor('ocr')"
                   @click="fileInputRef?.click()"
                 >
@@ -1575,50 +1782,56 @@ onBeforeUnmount(() => {
               style="display: none"
               @change="onAudioFileChange"
             />
-            <el-button
-              size="small"
-              type="primary"
-              plain
-              :loading="transcribingAudio"
-              :disabled="!externalReadyFor('asr')"
-              @click="audioInputRef?.click()"
+            <el-tooltip
+              content="上传 MP3 / WAV / M4A 录音，单文件 ≤ 20 MB，自动转写"
+              placement="bottom"
+              :show-after="900"
             >
-              {{ transcribingAudio ? '正在识别录音…' : '上传录音（≤20MB）' }}
-            </el-button>
-            <el-button
+              <el-button
+                type="primary"
+                plain
+                :loading="transcribingAudio"
+                :disabled="!externalReadyFor('asr')"
+                @click="audioInputRef?.click()"
+              >
+                {{ transcribingAudio ? '正在识别录音…' : '上传录音（≤20MB）' }}
+              </el-button>
+            </el-tooltip>
+            <el-tooltip
               v-if="speechSupported"
-              size="small"
-              plain
-              @click="toggleSpeechInput"
+              content="点击后持续收音，再次点击停止"
+              placement="bottom"
+              :show-after="900"
             >
-              {{ listening ? '停止听写' : '麦克风实时听写' }}
-            </el-button>
-            <span class="field-hint">
-              点击“麦克风实时听写”后持续收音，再次点击停止；也可上传 MP3 / WAV / M4A（单文件 ≤ {{ maxAudioMb }} MB）
-            </span>
+              <el-button plain @click="toggleSpeechInput">
+                {{ listening ? '停止听写' : '麦克风实时听写' }}
+              </el-button>
+            </el-tooltip>
           </div>
 
-          <div class="stack field-grid-2">
-            <div>
-              <label class="input-label">说话人</label>
-              <el-input v-model="manualForm.senderId" placeholder="可选" />
+          <template v-if="voiceReady">
+            <div class="stack field-grid-2">
+              <div>
+                <label class="input-label">说话人</label>
+                <el-input v-model="manualForm.senderId" placeholder="可选" />
+              </div>
+              <div>
+                <label class="input-label">记录场景</label>
+                <el-input v-model="manualForm.conversationId" placeholder="可选，如：语音速记" />
+              </div>
             </div>
-            <div>
-              <label class="input-label">记录场景</label>
-              <el-input v-model="manualForm.conversationId" placeholder="可选，如：语音速记" />
-            </div>
-          </div>
 
-          <div class="stack">
-            <label class="input-label">转写正文</label>
-            <el-input
-              v-model="manualForm.text"
-              type="textarea"
-              :rows="3"
-              placeholder="语音转写后的文本内容将显示在此处，也可手动编辑补充"
-              @input="onSpeechTextInput"
-            />
-          </div>
+            <div class="stack">
+              <label class="input-label">转写正文</label>
+              <el-input
+                v-model="manualForm.text"
+                type="textarea"
+                :rows="3"
+                placeholder="语音转写后的文本内容将显示在此处，也可手动编辑补充"
+                @input="onSpeechTextInput"
+              />
+            </div>
+          </template>
         </template>
 
         <div v-if="prefilterPreview" class="prefilter-hint">
@@ -1635,58 +1848,102 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="actions">
-          <el-button
-            type="primary"
-            :loading="submittingManual || analyzingImages"
-            @click="submitManual"
-          >
-            提交采集
-          </el-button>
-          <span class="field-hint">
-            {{
+          <el-tooltip
+            :content="
               manualForm.channel === 'OCR'
                 ? '同一次上传的全部截图将合并为一条内容提交；5 分钟内重复内容自动去重'
                 : '同一发送者在 5 分钟内重复提交相似文本会自动去重，避免刷屏'
-            }}
-          </span>
+            "
+            placement="bottom"
+            :show-after="900"
+          >
+            <el-button
+              type="primary"
+              :loading="submittingManual || analyzingImages"
+              @click="submitManual"
+            >
+              提交采集
+            </el-button>
+          </el-tooltip>
         </div>
       </div>
 
-      <!-- Tab 2: QQ 机器人 -->
+      <!-- Tab 2: QQBot（QQ 开放平台官方机器人） -->
       <div v-else-if="activeTab === 'qq'">
-        <div class="stack field-grid-4">
-          <div>
-            <label class="input-label">会话类型</label>
-            <el-select v-model="qqForm.messageType" style="width: 100%">
-              <el-option label="群聊" value="group" />
-              <el-option label="私聊" value="private" />
-            </el-select>
+        <!-- 连接异常时才提示；正常状态由顶部通道横幅承载 -->
+        <div
+          v-if="qqLogin?.lastError"
+          class="channel-banner channel-banner--warn"
+          style="margin-bottom: 12px"
+        >
+          <div class="channel-banner__left">
+            <span class="pill pill--warn">
+              <span class="pill__dot" />
+              连接异常
+            </span>
+            <span class="channel-banner__desc">{{ qqLogin.lastError }}</span>
           </div>
-          <div>
-            <label class="input-label">群号 (group_id)</label>
-            <el-input v-model="qqForm.groupId" placeholder="群号" :disabled="qqForm.messageType !== 'group'" />
-          </div>
-          <div>
-            <label class="input-label">发送者 QQ</label>
-            <el-input v-model="qqForm.userId" placeholder="发送者 QQ" />
-          </div>
-          <div>
-            <label class="input-label">消息 ID（可选）</label>
-            <el-input v-model="qqForm.messageId" placeholder="留空自动生成" />
+          <div class="channel-banner__right">
+            <el-button size="small" :loading="qqReconnecting" @click="reconnectQqBot">
+              重新连接
+            </el-button>
           </div>
         </div>
-        <div class="stack">
-          <label class="input-label">OneBot 消息内容</label>
-          <el-input
-            v-model="qqForm.rawMessage"
-            type="textarea"
-            :rows="3"
-            placeholder="输入或粘贴 OneBot 消息文本，@ 等 CQ 码会自动剥离"
-          />
+
+        <div v-if="qqHasCredential" class="stack">
+          <div class="field-grid-3">
+            <div>
+              <label class="input-label">AppID</label>
+              <el-input :model-value="qqLogin?.appId || '—'" readonly @focus="selectInputText" />
+            </div>
+            <div>
+              <label class="input-label">AppSecret</label>
+              <el-input :model-value="qqLogin?.appSecretHint || '********'" readonly @focus="selectInputText" />
+            </div>
+            <div>
+              <label class="input-label">绑定手机号</label>
+              <el-input :model-value="qqLogin?.bindPhone || '当前登录账号'" readonly @focus="selectInputText" />
+            </div>
+          </div>
+          <div class="actions">
+            <el-button type="danger" plain @click="qqLogout">退出 QQBot</el-button>
+          </div>
         </div>
-        <div class="actions">
-          <el-button type="primary" :loading="submittingQq" @click="submitQq">模拟 QQ 机器人上报</el-button>
-          <span class="field-hint">若在「权限控制」配置了群聊白名单，仅白名单内的群消息会被接收</span>
+
+        <div v-else class="stack">
+          <div class="field-grid-3">
+            <div>
+              <label class="input-label">AppID</label>
+              <el-input v-model="qqLoginForm.appId" placeholder="开放平台机器人 AppID（纯数字）" />
+            </div>
+            <div>
+              <label class="input-label">AppSecret</label>
+              <el-input
+                v-model="qqLoginForm.appSecret"
+                type="password"
+                show-password
+                placeholder="开放平台机器人 AppSecret"
+              />
+            </div>
+            <div>
+              <label class="input-label">绑定手机号（可选）</label>
+              <el-input v-model="qqLoginForm.bindPhone" placeholder="事件归属手机号，默认当前登录账号" />
+            </div>
+          </div>
+          <div class="actions">
+            <el-button v-if="qqConnected" type="danger" plain @click="qqLogout">退出 QQBot</el-button>
+            <el-button
+              v-else
+              type="primary"
+              :loading="qqLoggingIn"
+              @click="submitQqLogin"
+            >
+              登录并连接
+            </el-button>
+            <a class="btn-ghost" :href="QQ_OPEN_PLATFORM_URL" target="_blank" rel="noopener">
+              还没有机器人？前往 QQ 开放平台 ↗
+            </a>
+          </div>
         </div>
       </div>
 
@@ -1717,6 +1974,27 @@ onBeforeUnmount(() => {
 
       <!-- Tab 4: 通知栏上报 -->
       <div v-else>
+        <div
+          v-if="!notifyAuthorized"
+          class="channel-banner channel-banner--warn"
+          style="margin-bottom: 12px"
+        >
+          <div class="channel-banner__left">
+            <span class="pill pill--warn">
+              <span class="pill__dot" />
+              需要 L3 授权
+            </span>
+            <span class="channel-banner__desc">
+              通知栏上报属于「通知感知」能力，需把授权升到 L3 后才能接收手机通知
+            </span>
+          </div>
+          <div class="channel-banner__right">
+            <button type="button" class="channel-banner__cta" @click="goToConsentTarget('L3')">
+              前往开启 →
+            </button>
+          </div>
+        </div>
+
         <div style="margin-top: 12px">
           <div v-for="(item, idx) in notifyItems" :key="idx" class="notify-item-card">
             <el-input v-model="item.appPackage" placeholder="应用包名如 com.tencent.mm" size="small" />
@@ -1726,8 +2004,16 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="actions">
-          <el-button size="small" @click="addNotifyRow">+ 新增一条通知</el-button>
-          <el-button type="primary" :loading="submittingNotify" @click="submitNotifyBatch">
+          <el-button size="small" :disabled="!notifyAuthorized" @click="addNotifyRow">
+            + 新增一条通知
+          </el-button>
+          <el-button
+            type="primary"
+            :disabled="!notifyAuthorized"
+            :loading="submittingNotify"
+            :title="notifyAuthorized ? undefined : '需要先开启 L3 通知感知授权'"
+            @click="submitNotifyBatch"
+          >
             批量上报（{{ notifyItems.length }} 条）
           </el-button>
           <span class="field-hint">单批最多 50 条；非白名单应用的通知会被安全跳过</span>
@@ -1775,15 +2061,14 @@ onBeforeUnmount(() => {
     <div class="g-card">
       <div class="g-card__head">
         <div class="g-card__title-group">
-          <h2 class="g-card__title">已采集消息片段</h2>
+          <h2 class="g-card__title ingest-card-title">已采集消息片段</h2>
           <span class="pill pill--mono">{{ stats?.totalFragments ?? fragments.length }}</span>
         </div>
 
-        <div style="display: flex; flex-wrap: wrap; gap: 8px">
+        <div class="fragment-toolbar">
           <el-select v-model="filterSource" size="small" style="width: 120px" @change="loadFragments(true)">
             <el-option label="全部来源" value="" />
             <el-option label="手动" value="MANUAL" />
-            <el-option label="QQ" value="QQ" />
             <el-option label="QQ 官方" value="QQ_OFFICIAL" />
             <el-option label="微信" value="WECHAT" />
             <el-option label="通知" value="NOTIFY" />
@@ -1793,12 +2078,40 @@ onBeforeUnmount(() => {
             <el-option label="已进入待办流" :value="true" />
             <el-option label="已过滤（非待办）" :value="false" />
           </el-select>
+          <el-button
+            class="fragment-refresh-btn"
+            size="small"
+            :loading="loadingFragments || loadingMoreFragments"
+            title="刷新采集片段"
+            aria-label="刷新采集片段"
+            @click="refreshFragments"
+          >
+            <svg
+              v-if="!loadingFragments && !loadingMoreFragments"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <polyline points="21 3 21 9 15 9" />
+            </svg>
+          </el-button>
         </div>
       </div>
 
       <el-empty
         v-if="!loadingFragments && fragments.length === 0"
-        description="暂无采集记录，可在上方选择示例消息或上传截图立即体验"
+        :description="
+          filterPrefiltered === true
+            ? '暂无进入待办流的片段；已过滤的闲聊默认隐藏，可切换上方状态查看'
+            : '暂无采集记录，可在上方选择示例消息或上传截图立即体验'
+        "
       />
 
       <ul v-else class="fragment-list">

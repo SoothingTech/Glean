@@ -27,6 +27,9 @@ public final class ErrorCodes {
     /** 外部推理服务不可用或超时 */
     public static final String EXTERNAL_UNAVAILABLE = "E1005";
 
+    /** QQ 官方机器人登录失败（AppID / AppSecret 校验未通过） */
+    public static final String QQ_OFFICIAL_LOGIN_FAILED = "E1006";
+
     /** 未认证 / 令牌过期 */
     public static final String UNAUTHENTICATED = "E5001";
 

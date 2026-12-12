@@ -67,6 +67,22 @@ public record QqOneBotEventRequest(
         return message == null ? "" : String.valueOf(message);
     }
 
+    /**
+     * 是否为可处理的 OneBot 载荷。
+     *
+     * <p>OneBot 11 事件必有 {@code post_type}；简化上报至少带 {@code message_type / raw_message / text}。
+     * 只有 {@code message} 字段的 JSON 通常是客户端的 API 响应（如 NapCat 的
+     * {@code {"status":"failed","retcode":1404,"message":"不支持的Api undefined"}}），不能当消息入库。
+     */
+    public boolean looksLikeEvent() {
+        return notBlank(postType) || notBlank(messageType) || notBlank(groupId)
+                || notBlank(rawMessage) || notBlank(text);
+    }
+
+    private static boolean notBlank(String value) {
+        return value != null && !value.isBlank();
+    }
+
     public OffsetDateTime resolvedCapturedAt() {
         if (capturedAt != null) {
             return capturedAt;
