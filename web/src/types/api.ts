@@ -482,3 +482,17 @@ export interface TaskRevisionItem {
   actor: string | null
   createdAt: string
 }
+
+/** QQ 官方机器人登录状态（采集页 QQBot 页签） */
+export interface QqOfficialLoginView {
+  loggedIn: boolean
+  /** 凭据来源：页面登录 / 环境变量 / 无 */
+  mode: 'PAGE' | 'ENV' | 'NONE'
+  appId: string | null
+  appSecretHint: string | null
+  bindPhone: string | null
+  state: 'DISCONNECTED' | 'CONNECTING' | 'ONLINE' | 'FAILED'
+  botName: string | null
+  lastError: string | null
+  updatedAt: string | null
+}

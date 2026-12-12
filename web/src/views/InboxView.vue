@@ -253,7 +253,7 @@ onBeforeUnmount(clearUndoTimer)
   <section>
     <header class="page-head">
       <div>
-        <h1 class="page-head__title">待办收件箱</h1>
+        <h1 class="page-head__title">待办信箱</h1>
         <p class="page-head__sub">AI 自动入程与人工确认之间的缓冲区：需要你拍板的待办会留在这里</p>
       </div>
       <div class="page-head__extra inbox-head-extra">

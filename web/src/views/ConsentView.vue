@@ -10,7 +10,14 @@ import { useAuthStore } from '@/stores/auth'
 import { useAutoScheduleStore } from '@/stores/autoSchedule'
 import { formatDateTime } from '@/utils/format'
 import { AUTO_SCHEDULE_MODES, getAutoScheduleMeta } from '@/utils/inboxLabels'
-import type { AuditItem, AutoScheduleMode, ConsentLevel, ConsentView } from '@/types/api'
+import type {
+  AuditItem,
+  AutoScheduleMode,
+  ConsentLevel,
+  ConsentScope,
+  ConsentUpdateResult,
+  ConsentView,
+} from '@/types/api'
 
 const auth = useAuthStore()
 const autoSchedule = useAutoScheduleStore()
@@ -28,8 +35,15 @@ const levels: Array<{ code: ConsentLevel; order: number; name: string; desc: str
 const selected = ref<ConsentLevel>('L1')
 const current = ref<ConsentLevel>('L1')
 const loading = ref(true)
-const saving = ref(false)
+const savingLevel = ref(false)
+const savingScope = ref(false)
+const savingAuto = ref(false)
 const updatedAt = ref<string | null>(null)
+
+/** 服务端已生效的采集范围快照：保存「授权级别」时用它，避免把未保存的范围改动一起提交 */
+const savedScope = ref<ConsentScope>({})
+/** 自动入程规则：卡片里先选，点保存才生效 */
+const pendingAutoMode = ref<AutoScheduleMode>('BALANCED')
 
 const highlightedLevel = ref<ConsentLevel | null>(null)
 const levelRefs = ref<Partial<Record<ConsentLevel, HTMLButtonElement | null>>>({})
@@ -47,7 +61,7 @@ const {
   loading: auditLoading,
   loadingMore: auditLoadingMore,
   load: loadConsentAudit,
-} = useFilteredAudit(['consent.update'], 10)
+} = useFilteredAudit(['consent.update', 'consent.auto_schedule'], 10)
 
 const selectedOrder = computed(
   () => levels.find((l) => l.code === selected.value)?.order ?? 1,
@@ -79,17 +93,20 @@ function applyView(data: ConsentView) {
   scope.qqGroups = Array.isArray(groups) ? (groups as string[]) : []
   scope.quietHours =
     Array.isArray(quiet) && quiet.length === 2 ? (quiet as string[]) : ['23:00', '07:00']
+  savedScope.value = {
+    notifyApps: [...scope.notifyApps],
+    qqGroups: [...scope.qqGroups],
+    quietHours: [...scope.quietHours],
+    autoScheduleMode: data.scope?.autoScheduleMode,
+  }
   autoSchedule.syncFromConsent(data.scope?.autoScheduleMode, data.updatedAt)
+  pendingAutoMode.value = autoSchedule.mode
 }
 
-async function selectAutoMode(code: AutoScheduleMode) {
-  if (autoSchedule.saving || code === autoSchedule.mode) return
-  try {
-    await autoSchedule.setMode(code)
-    ElMessage.success(`自动入程已切换为「${getAutoScheduleMeta(code).name}」`)
-  } catch (error) {
-    notifyError(error)
-  }
+/** 选择自动入程档位只改本地待提交值，点保存才落库 */
+function selectAutoMode(code: AutoScheduleMode) {
+  if (autoSchedule.saving || savingAuto.value) return
+  pendingAutoMode.value = code
 }
 
 async function load() {
@@ -103,11 +120,53 @@ async function load() {
   }
 }
 
-async function save() {
-  saving.value = true
+/** 降级提示：断开群 / 停止通知；也让范围表单以服务端结果为准 */
+async function notifyRevoked(result: ConsentUpdateResult) {
+  if (result.revoked.groups > 0 || result.revoked.apps > 0) {
+    await ElMessageBox.alert(
+      `将断开 ${result.revoked.groups} 个群、停止 ${result.revoked.apps} 个应用的通知。`,
+      `已调整为 ${result.level}`,
+      { confirmButtonText: '知道了' },
+    )
+  } else {
+    ElMessage.success(`已调整为 ${result.level}`)
+  }
+}
+
+/** 只提交授权级别：采集范围沿用服务端已生效的快照 */
+async function saveLevel() {
+  if (loading.value || savingLevel.value || selected.value === current.value) return
+  savingLevel.value = true
   try {
     const result = await updateConsent(
       selected.value,
+      { ...savedScope.value, autoScheduleMode: autoSchedule.mode },
+      crypto.randomUUID(),
+    )
+    current.value = result.level
+    selected.value = result.level
+    updatedAt.value = result.effectiveAt
+    await auth.refreshLevel(result.level)
+    if (result.revoked.groups > 0 || result.revoked.apps > 0) {
+      // 降级会清空白名单，范围表单需要回读服务端
+      await load()
+    }
+    await loadConsentAudit(true)
+    await notifyRevoked(result)
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    savingLevel.value = false
+  }
+}
+
+/** 只提交采集范围与免打扰：授权级别沿用已生效值 */
+async function saveScope() {
+  if (loading.value || savingScope.value) return
+  savingScope.value = true
+  try {
+    const result = await updateConsent(
+      current.value,
       {
         notifyApps: scope.notifyApps,
         qqGroups: scope.qqGroups,
@@ -118,20 +177,29 @@ async function save() {
     )
     await Promise.all([load(), loadConsentAudit(true)])
     await auth.refreshLevel(result.level)
-
-    if (result.revoked.groups > 0 || result.revoked.apps > 0) {
-      await ElMessageBox.alert(
-        `将断开 ${result.revoked.groups} 个群、停止 ${result.revoked.apps} 个应用的通知。`,
-        `已调整为 ${result.level}`,
-        { confirmButtonText: '知道了' },
-      )
-    } else {
-      ElMessage.success(`已调整为 ${result.level}`)
-    }
+    await notifyRevoked(result)
   } catch (error) {
     notifyError(error)
   } finally {
-    saving.value = false
+    savingScope.value = false
+  }
+}
+
+/** 只提交自动入程规则 */
+async function saveAutoMode() {
+  if (savingAuto.value || autoSchedule.saving || pendingAutoMode.value === autoSchedule.mode) return
+  savingAuto.value = true
+  try {
+    await autoSchedule.setMode(pendingAutoMode.value)
+    updatedAt.value = autoSchedule.updatedAt
+    savedScope.value = { ...savedScope.value, autoScheduleMode: autoSchedule.mode }
+    ElMessage.success(`自动入程规则已保存为「${getAutoScheduleMeta(autoSchedule.mode).name}」`)
+    await loadConsentAudit(true)
+  } catch (error) {
+    pendingAutoMode.value = autoSchedule.mode
+    notifyError(error)
+  } finally {
+    savingAuto.value = false
   }
 }
 
@@ -153,7 +221,19 @@ function triggerTargetHighlight(rawTarget: unknown) {
   })
 }
 
+function autoModeName(raw: unknown): string {
+  if (typeof raw !== 'string' || !AUTO_SCHEDULE_MODES.some((m) => m.code === raw)) {
+    return '—'
+  }
+  return getAutoScheduleMeta(raw).name
+}
+
 function formatAuditTitle(item: AuditItem): string {
+  if (item.action === 'consent.auto_schedule') {
+    const from = autoModeName(item.payload?.fromMode)
+    const to = autoModeName(item.payload?.toMode)
+    return `自动入程规则：${from} → ${to}`
+  }
   const from = item.payload?.fromLevel as string | undefined
   const to = item.payload?.toLevel as string | undefined
   if (from && to && from !== to) {
@@ -166,6 +246,9 @@ function formatAuditTitle(item: AuditItem): string {
 }
 
 function formatAuditDetail(item: AuditItem): string {
+  if (item.action === 'consent.auto_schedule') {
+    return ''
+  }
   const parts: string[] = []
   const lowering = Boolean(item.payload?.lowering)
   const revokedGroups = Number(item.payload?.revokedGroups ?? 0)
@@ -278,6 +361,17 @@ onBeforeUnmount(() => {
           </span>
         </button>
       </div>
+
+      <div class="actions" style="padding-top: 16px; border-top: 1px solid var(--line)">
+        <el-button
+          type="primary"
+          :loading="savingLevel"
+          :disabled="loading || savingLevel || selected === current"
+          @click="saveLevel"
+        >
+          {{ selected === current ? '保存授权级别' : `保存授权级别（${current} → ${selected}）` }}
+        </el-button>
+      </div>
     </div>
 
     <!-- 自动入程规则（与待办收件箱实时同步） -->
@@ -291,12 +385,15 @@ onBeforeUnmount(() => {
         <div>
           <h2 class="g-card__title">自动入程规则</h2>
           <p class="g-card__sub">
-            控制 AI 自动写入日程与拦入待办收件箱的边界，与「待办收件箱」顶部入口实时同步
+            控制自动写入日程与拦入待办收件箱的边界，与「待办收件箱」顶部入口实时同步
           </p>
         </div>
         <span class="pill pill--brand">
           <span class="pill__dot" />
           当前：{{ getAutoScheduleMeta(autoSchedule.mode).name }}
+        </span>
+        <span v-if="pendingAutoMode !== autoSchedule.mode" class="pill pill--warn">
+          有未保存的切换
         </span>
       </div>
 
@@ -306,10 +403,10 @@ onBeforeUnmount(() => {
           :key="item.code"
           type="button"
           class="auto-mode-card"
-          :class="{ 'is-active': autoSchedule.mode === item.code }"
-          :disabled="autoSchedule.saving"
+          :class="{ 'is-active': pendingAutoMode === item.code }"
+          :disabled="autoSchedule.saving || savingAuto"
           role="radio"
-          :aria-checked="autoSchedule.mode === item.code"
+          :aria-checked="pendingAutoMode === item.code"
           @click="selectAutoMode(item.code)"
         >
           <div class="auto-mode-card__top">
@@ -319,6 +416,17 @@ onBeforeUnmount(() => {
           </div>
           <p class="auto-mode-card__desc">{{ item.desc }}</p>
         </button>
+      </div>
+
+      <div class="actions" style="padding-top: 16px; border-top: 1px solid var(--line)">
+        <el-button
+          type="primary"
+          :loading="savingAuto"
+          :disabled="loading || savingAuto || autoSchedule.saving || pendingAutoMode === autoSchedule.mode"
+          @click="saveAutoMode"
+        >
+          保存自动入程规则
+        </el-button>
       </div>
     </div>
 
@@ -386,10 +494,9 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="actions" style="padding-top: 16px; border-top: 1px solid var(--line)">
-        <el-button type="primary" :loading="saving" :disabled="loading" @click="save">
-          保存授权
+        <el-button type="primary" :loading="savingScope" :disabled="loading" @click="saveScope">
+          保存采集范围
         </el-button>
-        <span class="field-hint">保存时会做幂等校验，重复提交不会重复生效</span>
       </div>
     </div>
 

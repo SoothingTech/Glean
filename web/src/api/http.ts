@@ -28,6 +28,7 @@ const CODE_MESSAGES: Record<string, string> = {
   E1003: '重复消息已静默去重',
   E1004: '机器人已离线，可手动投递',
   E1005: '外部推理服务未启动或无法连接，请确认推理服务已运行（默认 127.0.0.1:8001）',
+  E1006: 'QQBot 登录失败，请检查 AppID / AppSecret',
   // E2xxx 任务中心（与 server common/ErrorCodes.java 的注释逐字对应）
   E2001: '任务不存在或无权访问',
   E2002: '抽取结果不合法',

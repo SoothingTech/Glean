@@ -104,7 +104,7 @@ async function submit() {
   try {
     await auth.login(phone.value, code.value.trim())
     const redirect = route.query.redirect
-    await router.replace(typeof redirect === 'string' ? redirect : { name: 'ingest' })
+    await router.replace(typeof redirect === 'string' ? redirect : { name: 'calendar' })
   } catch (error) {
     errorText.value = error instanceof ApiError ? error.message : '登录失败'
     if (!(error instanceof ApiError)) notifyError(error)

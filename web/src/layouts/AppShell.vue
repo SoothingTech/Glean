@@ -13,8 +13,8 @@ const router = useRouter()
 const route = useRoute()
 
 const primaryNav = [
-  { name: 'calendar', label: '日程' },
-  { name: 'inbox', label: '待办收件箱' },
+  { name: 'calendar', label: '我的日程' },
+  { name: 'inbox', label: '待办信箱' },
   { name: 'ingest', label: '信息采集' },
   { name: 'consent', label: '权限控制' },
 ] as const
@@ -59,7 +59,7 @@ async function signOut() {
 <template>
   <div class="shell">
     <aside class="shell__side">
-      <RouterLink to="/ingest" class="shell__brand-wrap" aria-label="拾零 Glean">
+      <RouterLink :to="{ name: 'calendar' }" class="shell__brand-wrap" aria-label="拾零 Glean">
         <img class="shell__brand" :src="logoGlean" alt="拾零 Glean" />
       </RouterLink>
 

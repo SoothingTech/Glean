@@ -110,6 +110,7 @@ uvicorn app:app --host 0.0.0.0 --port 8001
 - Reminders (`remind`) are Redis-ZSET delayed triggers with suppression: quiet hours, per-task-per-day cap and a dedupe window live under `glean.remind.suppress.*`; suppressed deliveries are still persisted with `result=SUPPRESSED`.
 - Views (`view`) are read-only projections over `TaskQueryFacade` + `MessageQueryFacade` — they must not touch repositories directly (`ArchitectureTest` enforces this).
 - Uploaded attachments are AES-GCM encrypted under `server/data/attachments` (gitignored) when run from `server/`.
+- QQ 官方机器人有两条接法：采集页 `POST /api/v1/ingest/qq-official/login` 保存 AppID/AppSecret（`qq_official_binding`，AppSecret AES-GCM 密文）并直连平台 Gateway；或由桥接进程转发到 `/api/v1/ingest/bot/qq-official`（受 `qq-official.enabled` 控制）。页面登录优先成为事件归属用户，进程重启自动恢复。
 
 ## Frontend gotchas
 
