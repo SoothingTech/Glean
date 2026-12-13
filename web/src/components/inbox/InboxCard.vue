@@ -22,6 +22,8 @@ const props = defineProps<{
   selected: boolean
   canBatch: boolean
   busy: boolean
+  optimizing?: boolean
+  restoring?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -31,7 +33,21 @@ const emit = defineEmits<{
   ignore: [item: InboxItem]
   patch: [item: InboxItem, body: TaskPatchBody]
   applySlot: [item: InboxItem, slot: SuggestedSlot]
+  aiOptimize: [item: InboxItem]
+  aiRestore: [item: InboxItem]
 }>()
+
+const aiStatus = computed(() => {
+  if (props.optimizing) return 'PENDING'
+  return props.item.aiOptimizeStatus ?? 'NONE'
+})
+const aiFailedTip = computed(() => {
+  const reason = props.item.aiOptimizeReason?.trim()
+  return reason ? `上次优化失败：${reason}（点击重试）` : '上次 AI 优化失败，点击重试'
+})
+const aiDoneReason = computed(
+  () => props.item.aiOptimizeReason?.trim() || '已精修待办标题与关键要素',
+)
 
 type InlineFieldKey = 'title' | 'senderLabel' | 'placeText' | 'note'
 const editingField = ref<InlineFieldKey | null>(null)
@@ -206,6 +222,81 @@ function onTimeSave(body: TaskPatchBody) {
       </div>
 
       <div class="icard__actions" @click.stop>
+        <!-- AI 优化状态与操作区：NONE/FAILED 轻量按钮 · PENDING 加载态 · DONE 极简徽章 + 还原原文 -->
+        <template v-if="aiStatus === 'DONE'">
+          <el-popover
+            placement="bottom-end"
+            :width="284"
+            trigger="hover"
+            :show-after="100"
+            :hide-after="220"
+            popper-class="ai-done-popover"
+          >
+            <template #reference>
+              <button
+                type="button"
+                class="ai-badge"
+                aria-label="查看 AI 优化说明或还原原文"
+              >
+                <span aria-hidden="true">✨</span>
+                <span>已优化</span>
+              </button>
+            </template>
+            <div class="ai-pop">
+              <div class="ai-pop__head">
+                <span class="ai-pop__title">✨ AI 优化说明</span>
+              </div>
+              <p class="ai-pop__reason">{{ aiDoneReason }}</p>
+              <div v-if="item.canRestoreOriginal" class="ai-pop__foot">
+                <el-button
+                  size="small"
+                  link
+                  type="info"
+                  :loading="restoring"
+                  :disabled="busy"
+                  @click="emit('aiRestore', item)"
+                >
+                  还原原文
+                </el-button>
+              </div>
+            </div>
+          </el-popover>
+        </template>
+        <template v-else-if="aiStatus === 'PENDING'">
+          <el-button
+            size="small"
+            class="ai-btn-loading"
+            loading
+            disabled
+          >
+            优化中
+          </el-button>
+        </template>
+        <template v-else-if="aiStatus === 'FAILED'">
+          <el-tooltip :content="aiFailedTip" placement="top" :show-after="150">
+            <button
+              type="button"
+              class="ai-btn ai-btn--failed"
+              :disabled="busy"
+              @click="emit('aiOptimize', item)"
+            >
+              <span aria-hidden="true">✨</span>
+              <span>AI 优化</span>
+            </button>
+          </el-tooltip>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            class="ai-btn"
+            :disabled="busy"
+            @click="emit('aiOptimize', item)"
+          >
+            <span aria-hidden="true">✨</span>
+            <span>AI 优化</span>
+          </button>
+        </template>
+
         <el-button
           size="small"
           type="primary"
@@ -688,6 +779,103 @@ function onTimeSave(body: TaskPatchBody) {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong, #d5dfdc);
+  background: var(--surface, #f8fafb);
+  color: var(--ink-soft, #475569);
+  font-size: 12px;
+  font-family: inherit;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.ai-btn:hover:not(:disabled) {
+  border-color: var(--pine-border, #cbe5dc);
+  background: var(--pine-soft, #edf6f3);
+  color: var(--pine-deep, #145346);
+}
+
+.ai-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ai-btn--failed {
+  border-color: var(--warn-border, #fde68a);
+  background: var(--warn-soft, #fffbeb);
+  color: var(--warn, #b45309);
+}
+
+.ai-btn--failed:hover:not(:disabled) {
+  border-color: #f59e0b;
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.ai-btn-loading {
+  background: var(--surface, #f8fafb) !important;
+  border-color: var(--line, #e6ecea) !important;
+  color: var(--muted, #64748b) !important;
+}
+
+.ai-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--pine-border, #cbe5dc);
+  background: var(--pine-soft, #edf6f3);
+  color: var(--pine, #1b6b5a);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-badge:hover {
+  border-color: var(--pine, #1b6b5a);
+  background: #e1f1ec;
+}
+
+.ai-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.ai-pop__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink, #1e293b);
+}
+
+.ai-pop__reason {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-soft, #475569);
+  word-break: break-word;
+}
+
+.ai-pop__foot {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line, #e6ecea);
+  display: flex;
+  justify-content: flex-end;
 }
 
 .icard__chevron {

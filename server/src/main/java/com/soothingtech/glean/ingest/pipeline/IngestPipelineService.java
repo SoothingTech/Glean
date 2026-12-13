@@ -1,5 +1,6 @@
 package com.soothingtech.glean.ingest.pipeline;
 
+import com.soothingtech.glean.account.domain.AutoScheduleMode;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
@@ -207,7 +208,8 @@ public class IngestPipelineService {
 
         adapter.ack(new MessageRef(sourceId, userId, fragment.getExternalMsgId(), safeConversation));
 
-        if (!hit && !llmAvailability.isActive(userId)) {
+        AutoScheduleMode autoMode = consentFacade.autoScheduleMode(userId);
+        if (!hit && (!llmAvailability.isActive(userId) || autoMode == AutoScheduleMode.CONSERVATIVE)) {
             countMetric(sourceId, "prefilter_dropped");
             return new IngestResult(
                     fragment.getId(), false, false, false,

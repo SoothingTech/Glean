@@ -48,7 +48,6 @@ const itemsByDay = computed<Record<string, MonthChipItem[]>>(() => {
     map[key].push(item)
   }
 
-  // 先放已排程方案（按开始时间排序）
   const sortedPlans = [...props.plans].sort(
     (a, b) => new Date(a.start).getTime() - new Date(b.start).getTime(),
   )
@@ -369,6 +368,14 @@ const rowCount = computed(() => Math.ceil(props.days.length / 7))
 
 .month-pill.is-selected {
   box-shadow: 0 0 0 1.5px var(--pill-bar);
+}
+
+.month-pill.is-ai-preview {
+  border: 1px dashed var(--pine, #1b6b5a);
+}
+
+.month-pill.is-dimmed {
+  opacity: 0.56;
 }
 
 .month-pill__dot {

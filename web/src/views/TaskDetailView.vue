@@ -54,7 +54,10 @@ const ACTION_LABEL: Record<string, string> = {
   DONE: '完成',
   CANCELLED: '取消',
   UNDONE: '撤销',
+  REOPENED: '撤回/恢复',
   SCHEDULED: '排程',
+  AI_OPTIMIZED: 'AI 优化',
+  AI_RESTORED: '还原原文',
 }
 
 function actionLabel(action: string): string {

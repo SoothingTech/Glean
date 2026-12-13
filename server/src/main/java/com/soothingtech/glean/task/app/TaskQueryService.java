@@ -142,7 +142,10 @@ public class TaskQueryService implements TaskQueryFacade {
                 Times.of(task.getUpdatedAt()),
                 task.getPlaceText(),
                 task.getSenderLabel(),
-                task.getNote());
+                task.getNote(),
+                task.getAiOptimizeStatus().code(),
+                task.getAiOptimizeReason(),
+                task.hasRawSnapshot());
     }
 
     @Override
@@ -254,6 +257,7 @@ public class TaskQueryService implements TaskQueryFacade {
         copyConfidence(stored, flat, "confidenceParts");
         copyConfidence(stored, flat, "confidencePartsUsed");
         copyConfidence(stored, flat, "confidenceExplain");
+        copyConfidence(stored, flat, "aiOptimizeTrace");
         if (Boolean.TRUE.equals(stored.get("degraded"))) {
             flat.put("degraded", true);
             Object reason = stored.get("degradedReason");
@@ -383,7 +387,8 @@ public class TaskQueryService implements TaskQueryFacade {
 
     /** 修订快照允许对外暴露的字段（只增不改，按需扩展） */
     private static final java.util.List<String> REVISION_WHITELIST =
-            java.util.List.of("status", "title", "deadline", "type", "windowStart", "windowEnd");
+            java.util.List.of("status", "title", "deadline", "type", "windowStart", "windowEnd",
+                    "placeText", "note");
 
     /**
      * 修订快照只透出白名单字段：jsonb 将来可能写入 evidence/原文等敏感内容，
@@ -468,7 +473,10 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getVersion(),
                 task.getSourceMessageId(),
                 Times.of(task.getCreatedAt()),
-                Times.of(task.getUpdatedAt()));
+                Times.of(task.getUpdatedAt()),
+                task.getAiOptimizeStatus().code(),
+                task.getAiOptimizeReason(),
+                task.hasRawSnapshot());
     }
 
     private static TaskView toView(Task task) {
@@ -494,7 +502,10 @@ public class TaskQueryService implements TaskQueryFacade {
                 task.getDegradedReason(),
                 task.getVersion(),
                 Times.of(task.getCreatedAt()),
-                Times.of(task.getUpdatedAt()));
+                Times.of(task.getUpdatedAt()),
+                task.getAiOptimizeStatus().code(),
+                task.getAiOptimizeReason(),
+                task.hasRawSnapshot());
     }
 
     @Override
@@ -505,7 +516,9 @@ public class TaskQueryService implements TaskQueryFacade {
         int safeLimit = Math.max(1, Math.min(limit, MAX_LIMIT));
         boolean isAuto = "AUTO".equalsIgnoreCase(kind);
         List<String> actions = isAuto
-                ? List.of(com.soothingtech.glean.task.domain.TaskRevision.ACTION_CREATED)
+                ? List.of(
+                        com.soothingtech.glean.task.domain.TaskRevision.ACTION_CREATED,
+                        com.soothingtech.glean.task.domain.TaskRevision.ACTION_AI_OPTIMIZED)
                 : List.of(
                         com.soothingtech.glean.task.domain.TaskRevision.ACTION_CONFIRMED,
                         com.soothingtech.glean.task.domain.TaskRevision.ACTION_CANCELLED);
@@ -521,13 +534,15 @@ public class TaskQueryService implements TaskQueryFacade {
                 continue;
             }
             if (isAuto) {
-                boolean bySystem = "system:ingest".equals(rev.getActor());
+                boolean bySystem = "system:ingest".equals(rev.getActor())
+                        || InboxOptimizeService.ACTOR_SYSTEM_AI.equals(rev.getActor());
                 Object afterStatus = rev.getAfter() == null ? null : rev.getAfter().get("status");
                 if (!bySystem || !TaskStatus.CONFIRMED.code().equals(String.valueOf(afterStatus))) {
                     continue;
                 }
             } else {
-                if ("system:ingest".equals(rev.getActor())) {
+                if ("system:ingest".equals(rev.getActor())
+                        || InboxOptimizeService.ACTOR_SYSTEM_AI.equals(rev.getActor())) {
                     continue;
                 }
             }

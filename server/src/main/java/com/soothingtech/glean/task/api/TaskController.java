@@ -2,11 +2,15 @@ package com.soothingtech.glean.task.api;
 
 import com.soothingtech.glean.account.token.AuthPrincipal;
 import com.soothingtech.glean.common.ApiResponse;
+import com.soothingtech.glean.task.api.dto.BatchOptimizeRequest;
+import com.soothingtech.glean.task.api.dto.BatchOptimizeResponse;
 import com.soothingtech.glean.task.api.dto.BatchTaskRequest;
 import com.soothingtech.glean.task.api.dto.BatchTaskResponse;
 import com.soothingtech.glean.task.api.dto.TaskDetailView;
+import com.soothingtech.glean.task.api.dto.TaskOptimizeActionView;
 import com.soothingtech.glean.task.api.dto.TaskPageView;
 import com.soothingtech.glean.task.api.dto.UpdateTaskRequest;
+import com.soothingtech.glean.task.app.InboxOptimizeService;
 import com.soothingtech.glean.task.app.TaskBatchService;
 import com.soothingtech.glean.task.app.TaskQueryService;
 import com.soothingtech.glean.task.app.TaskWriteService;
@@ -35,13 +39,16 @@ public class TaskController {
     private final TaskQueryService service;
     private final TaskWriteService writeService;
     private final TaskBatchService batchService;
+    private final InboxOptimizeService optimizeService;
 
     public TaskController(TaskQueryService service,
                           TaskWriteService writeService,
-                          TaskBatchService batchService) {
+                          TaskBatchService batchService,
+                          InboxOptimizeService optimizeService) {
         this.service = service;
         this.writeService = writeService;
         this.batchService = batchService;
+        this.optimizeService = optimizeService;
     }
 
     /** 任务列表（游标分页） */
@@ -94,7 +101,8 @@ public class TaskController {
             @PathVariable("id") UUID id,
             @RequestHeader(value = "If-Match", required = false) String ifMatch,
             @RequestBody UpdateTaskRequest request) {
-        return ApiResponse.ok(writeService.update(principal.userId(), id, parseVersion(ifMatch), request));
+        writeService.update(principal.userId(), id, parseVersion(ifMatch), request);
+        return ApiResponse.ok(service.detail(principal.userId(), id));
     }
 
     @PostMapping("/{id}/confirm")
@@ -102,7 +110,8 @@ public class TaskController {
             @AuthenticationPrincipal AuthPrincipal principal,
             @PathVariable("id") UUID id,
             @RequestHeader(value = "If-Match", required = false) String ifMatch) {
-        return ApiResponse.ok(writeService.confirm(principal.userId(), id, parseVersion(ifMatch)));
+        writeService.confirm(principal.userId(), id, parseVersion(ifMatch));
+        return ApiResponse.ok(service.detail(principal.userId(), id));
     }
 
     @PostMapping("/{id}/done")
@@ -136,6 +145,35 @@ public class TaskController {
             @PathVariable("id") UUID id,
             @RequestHeader(value = "If-Match", required = false) String ifMatch) {
         return ApiResponse.ok(writeService.reopen(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
+    // ===== 待办信箱 AI 优化：单条触发 / 批量触发 / 一键还原原文 =====
+
+    /** 单条手动 AI 优化：校验本地模型配置并原子置 PENDING，异步执行不阻塞其他卡片 */
+    @PostMapping("/{id}/ai-optimize")
+    public ApiResponse<TaskOptimizeActionView> aiOptimize(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(optimizeService.triggerManual(principal.userId(), id, parseVersion(ifMatch)));
+    }
+
+    /** 批量手动 AI 优化：自动跳过已优化/优化中条目，后台按用户并发限流消费 */
+    @PostMapping("/batch/ai-optimize")
+    public ApiResponse<BatchOptimizeResponse> batchAiOptimize(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @RequestBody(required = false) BatchOptimizeRequest request) {
+        return ApiResponse.ok(optimizeService.triggerBatchManual(
+                principal.userId(), request == null ? java.util.List.of() : request.taskIds()));
+    }
+
+    /** 一键还原原文：从 raw_snapshot 恢复规则抽取字段并重置 AI 优化状态为 NONE */
+    @PostMapping("/{id}/ai-restore")
+    public ApiResponse<TaskDetailView> aiRestore(
+            @AuthenticationPrincipal AuthPrincipal principal,
+            @PathVariable("id") UUID id,
+            @RequestHeader(value = "If-Match", required = false) String ifMatch) {
+        return ApiResponse.ok(optimizeService.restoreOriginal(principal.userId(), id, parseVersion(ifMatch)));
     }
 
     /** 解析 If-Match：支持 3、"3"、W/"3"；无法解析返回 null（按无版本处理） */

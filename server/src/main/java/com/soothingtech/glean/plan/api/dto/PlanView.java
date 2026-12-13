@@ -3,7 +3,10 @@ package com.soothingtech.glean.plan.api.dto;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 
-/** 排程方案视图（5.7.3.5 GET /plans）。追加任务分类/截止/地点摘要以支持多视图卡片与浮层展示。 */
+/**
+ * 排程方案视图（5.7.3.5 GET /plans）。
+ * V17 追加 scheduleSource / aiPlanReason / isFixed，供前端精准渲染 AI 排程说明与预览态锁定区分。
+ */
 public record PlanView(
         UUID id,
         UUID taskId,
@@ -19,6 +22,9 @@ public record PlanView(
         String place,
         String taskStatus,
         Integer taskVersion,
-        String sourceSnippet
+        String sourceSnippet,
+        String scheduleSource,
+        String aiPlanReason,
+        boolean isFixed
 ) {
 }

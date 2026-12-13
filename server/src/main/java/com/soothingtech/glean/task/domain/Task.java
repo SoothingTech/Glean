@@ -87,6 +87,20 @@ public class Task {
     @Column(name = "note", length = 500)
     private String note;
 
+    /** AI 优化状态（V16）：NONE / PENDING / DONE / FAILED */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "ai_optimize_status", nullable = false, length = 16)
+    private AiOptimizeStatus aiOptimizeStatus = AiOptimizeStatus.NONE;
+
+    /** AI 优化简短理由或失败降级提示（V16） */
+    @Column(name = "ai_optimize_reason", length = 200)
+    private String aiOptimizeReason;
+
+    /** 首次 AI 优化前的规则抽取字段快照（V16，用于一键还原） */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "raw_snapshot")
+    private Map<String, Object> rawSnapshot;
+
     /** 乐观锁版本号（5.7.3.4：PATCH 携带 If-Match，冲突 E5003） */
     @Version
     @Column(name = "version", nullable = false)
@@ -284,6 +298,37 @@ public class Task {
     public void setNote(String note) {
         this.note = note;
         touch();
+    }
+
+    public AiOptimizeStatus getAiOptimizeStatus() {
+        return aiOptimizeStatus == null ? AiOptimizeStatus.NONE : aiOptimizeStatus;
+    }
+
+    public void setAiOptimizeStatus(AiOptimizeStatus aiOptimizeStatus) {
+        this.aiOptimizeStatus = aiOptimizeStatus == null ? AiOptimizeStatus.NONE : aiOptimizeStatus;
+        touch();
+    }
+
+    public String getAiOptimizeReason() {
+        return aiOptimizeReason;
+    }
+
+    public void setAiOptimizeReason(String aiOptimizeReason) {
+        this.aiOptimizeReason = aiOptimizeReason;
+        touch();
+    }
+
+    public Map<String, Object> getRawSnapshot() {
+        return rawSnapshot;
+    }
+
+    public void setRawSnapshot(Map<String, Object> rawSnapshot) {
+        this.rawSnapshot = rawSnapshot == null ? null : new LinkedHashMap<>(rawSnapshot);
+        touch();
+    }
+
+    public boolean hasRawSnapshot() {
+        return rawSnapshot != null && !rawSnapshot.isEmpty();
     }
 
     public int getVersion() {

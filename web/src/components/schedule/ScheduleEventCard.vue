@@ -3,7 +3,11 @@ import { computed } from 'vue'
 import type { PlanItem } from '@/types/api'
 import { copyToClipboard } from '@/utils/format'
 import { formatDeadlineLabel, formatTimeRange } from '@/utils/scheduleDates'
-import { extractScheduleKeyFields, getCategoryPalette } from '@/utils/scheduleMeta'
+import {
+  extractScheduleKeyFields,
+  getAiPlanReason,
+  getCategoryPalette,
+} from '@/utils/scheduleMeta'
 
 const props = defineProps<{
   plan: PlanItem
@@ -37,15 +41,15 @@ const dayKeyFields = computed(() => {
 
 const dayReasonHint = computed(() => {
   if (!isDay.value) return ''
-  const reason = props.plan.reason?.trim()
-  if (reason) return reason
+  const aiReason = getAiPlanReason(props.plan)
+  if (aiReason) return aiReason
   if (props.plan.deadline) return `截止于 ${formatDeadlineLabel(props.plan.deadline)}`
   return '左键查看完整详情 · 右键拖动改期'
 })
 
-const hoverTitle = computed(
-  () => `${displayTitle.value}（${timeRange.value}）· 左键查看详情，右键拖动改期，左键拖动上下边缘调时长`,
-)
+const hoverTitle = computed(() => {
+  return `${displayTitle.value}（${timeRange.value}）· 左键查看详情，右键拖动改期，左键拖动上下边缘调时长`
+})
 
 const cardStyle = computed(() => ({
   '--ev-bar': palette.value.bar,
@@ -151,7 +155,9 @@ function onResizePointerDown(edge: 'top' | 'bottom', event: PointerEvent) {
 
     <!-- 周视图常规卡片：标题 + 时间段 -->
     <template v-else>
-      <div class="sched-card__title">{{ displayTitle }}</div>
+      <div class="sched-card__title-row">
+        <span class="sched-card__title">{{ displayTitle }}</span>
+      </div>
       <div class="sched-card__time mono">{{ timeRange }}</div>
     </template>
 
@@ -222,6 +228,110 @@ function onResizePointerDown(edge: 'top' | 'bottom', event: PointerEvent) {
   animation: schedCardPulse 1.1s ease-in-out 2;
   border-color: var(--pine, #1b6b5a);
   z-index: 6;
+}
+
+/* AI 生成中：弹性块轻微呼吸态，固定块保持静止 */
+.sched-card.is-ai-thinking {
+  animation: schedAiBreath 1.5s ease-in-out infinite;
+  border-color: var(--pine-border, #cbe5dc);
+}
+
+@keyframes schedAiBreath {
+  0%,
+  100% {
+    opacity: 0.96;
+    box-shadow: 0 0 0 1px rgba(27, 107, 90, 0.12);
+  }
+  50% {
+    opacity: 0.64;
+    box-shadow: 0 0 0 3px rgba(27, 107, 90, 0.16);
+  }
+}
+
+/* 预览态：固定日程轻微降透明度 */
+.sched-card.is-ai-dimmed {
+  opacity: 0.56;
+  cursor: default;
+}
+
+/* 预览态：被移动块的原位置淡灰虚影 */
+.sched-card.is-ai-origin-ghost {
+  opacity: 0.36;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.08),
+    rgba(148, 163, 184, 0.08) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+  border: 1.5px dashed #cbd5e1;
+  border-left: 2px dashed #94a3b8;
+  box-shadow: none;
+  cursor: default;
+  transition: opacity 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.sched-card.is-ai-origin-ghost.is-ai-origin-highlighted {
+  opacity: 0.85;
+  border-color: var(--pine, #1b6b5a);
+  border-left-color: var(--pine, #1b6b5a);
+  background: rgba(237, 246, 243, 0.52);
+  box-shadow: 0 0 0 2px rgba(27, 107, 90, 0.18);
+  z-index: 6;
+}
+
+/* 预览态：AI 新排/移动块（虚线边框 + 浅绿微透底色 + ✨ 标记） */
+.sched-card.is-ai-preview {
+  background: rgba(237, 246, 243, 0.92);
+  border: 1.5px dashed var(--pine, #1b6b5a);
+  border-left: 3.5px dashed var(--pine, #1b6b5a);
+  box-shadow: 0 2px 10px rgba(27, 107, 90, 0.1);
+}
+
+.sched-card.is-ai-preview:hover {
+  background: rgba(227, 243, 237, 0.98);
+  border-color: var(--pine-deep, #145346);
+  box-shadow: 0 4px 14px rgba(27, 107, 90, 0.16);
+}
+
+.sched-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sched-card__spark {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.sched-card__ai-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--pine, #1b6b5a);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sched-card__ai-tag.is-rule {
+  background: #64748b;
+}
+
+.sched-card__new-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid var(--pine-border, #cbe5dc);
+  color: var(--pine, #1b6b5a);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 @keyframes schedCardPulse {

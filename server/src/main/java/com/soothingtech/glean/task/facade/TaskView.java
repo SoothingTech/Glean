@@ -27,6 +27,9 @@ public record TaskView(
         String degradedReason,
         int version,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        String aiOptimizeStatus,
+        String aiOptimizeReason,
+        boolean canRestoreOriginal
 ) {
 }

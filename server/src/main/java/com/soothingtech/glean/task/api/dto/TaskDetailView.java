@@ -34,6 +34,9 @@ public record TaskDetailView(
         OffsetDateTime updatedAt,
         String placeText,
         String senderLabel,
-        String note
+        String note,
+        String aiOptimizeStatus,
+        String aiOptimizeReason,
+        boolean canRestoreOriginal
 ) {
 }

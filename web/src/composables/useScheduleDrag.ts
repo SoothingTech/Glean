@@ -77,6 +77,7 @@ export interface UseScheduleDragOptions {
   days: ComputedRef<Date[]>
   plans: ComputedRef<PlanItem[]>
   busy: ComputedRef<boolean>
+  disabled?: ComputedRef<boolean>
   scrollRef: Ref<HTMLElement | null>
   colsRef: Ref<HTMLElement | null>
   liveScale: ComputedRef<ElasticTimeScale>
@@ -86,7 +87,7 @@ export interface UseScheduleDragOptions {
   lateExpanded: ComputedRef<boolean>
   expandOffHours: (which: 'early' | 'late') => void
   onBeforeStart?: () => void
-  onCommitMove: (plan: PlanItem, start: Date, end: Date) => void
+  onCommitMove: (plan: PlanItem, start: Date, end: Date, mode: ScheduleDragMode) => void
 }
 
 const MOVE_THRESHOLD_PX = 4
@@ -273,7 +274,7 @@ export function useScheduleDrag(options: UseScheduleDragOptions) {
     dayIdx: number,
     event: PointerEvent,
   ) {
-    if (options.busy.value) return
+    if (options.busy.value || options.disabled?.value) return
     // 严格分离按键职责：move 仅响应右键，上下边缘 resize 仅响应左键
     if (mode === 'move' && event.button !== 2) return
     if ((mode === 'resize-top' || mode === 'resize-bottom') && event.button !== 0) return
@@ -509,7 +510,7 @@ export function useScheduleDrag(options: UseScheduleDragOptions) {
       return
     }
 
-    options.onCommitMove(s.plan, preview.startDate, preview.endDate)
+    options.onCommitMove(s.plan, preview.startDate, preview.endDate, s.mode)
   }
 
   onBeforeUnmount(() => {

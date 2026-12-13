@@ -2,7 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { exportPlansIcs, fetchPlans, movePlan, replan, replanSingle } from '@/api/plans'
+import {
+  exportPlansIcs,
+  fetchPlans,
+  movePlan,
+  replan,
+  replanSingle,
+} from '@/api/plans'
 import { cancelTask, doneTask, fetchCalendarView, reopenTask, undoTask } from '@/api/views'
 import { getTask } from '@/api/tasks'
 import { notifyError } from '@/api/http'
@@ -14,7 +20,12 @@ import {
   type ReminderItem,
 } from '@/api/reminders'
 import { useClientConfigStore } from '@/stores/clientConfig'
-import type { CalendarProjectionItem, PlanItem, TaskDetailFull } from '@/types/api'
+import type {
+  CalendarProjectionItem,
+  MoveFeedbackSource,
+  PlanItem,
+  TaskDetailFull,
+} from '@/types/api'
 import {
   addDays,
   addMonths,
@@ -55,7 +66,6 @@ const anchor = ref<Date>(startOfDay(new Date()))
 const plans = ref<PlanItem[]>([])
 const calendarItems = ref<CalendarProjectionItem[]>([])
 const loading = ref(false)
-const busy = ref(false)
 const exporting = ref(false)
 
 /** 详情浮层状态与任务详情缓存（支持排程日程与纯截止事项） */
@@ -310,20 +320,27 @@ function clearUndo() {
   undoAction = null
 }
 
-function showUndo(message: string, handler: (() => Promise<void>) | null) {
+function showUndo(
+  message: string,
+  handler: (() => Promise<void>) | null,
+  options?: { durationMs?: number; undoLabel?: string },
+) {
   clearUndo()
+  const durationMs = options?.durationMs ?? 5000
   undoAction = handler
   undoState.value = {
     key: `${Date.now()}-${Math.random()}`,
     message,
     undoing: false,
     canUndo: Boolean(handler),
+    undoLabel: options?.undoLabel,
+    durationMs,
   }
   undoTimer = setTimeout(() => {
     undoState.value = null
     undoAction = null
     undoTimer = null
-  }, 5000)
+  }, durationMs)
 }
 
 async function runUndo() {
@@ -358,6 +375,30 @@ function flashHighlightDeadline(deadlineId: string) {
 }
 
 let loadSeq = 0
+/** 记录已尝试静默纳管的历史 CONFIRMED 固定日程，确保只自愈一次不产生循环请求 */
+const autoHealedScheduleTaskIds = new Set<string>()
+
+function hasUnplannedFixedSchedule(
+  planList: PlanItem[],
+  calItems: CalendarProjectionItem[],
+): boolean {
+  if (calItems.length === 0) return false
+  const plannedTaskIds = new Set(planList.map((p) => p.taskId))
+  const now = Date.now()
+  let foundNew = false
+  for (const item of calItems) {
+    if (item.status !== 'CONFIRMED' || item.deadline || plannedTaskIds.has(item.taskId)) continue
+    if (autoHealedScheduleTaskIds.has(item.taskId)) continue
+    const s = new Date(item.start).getTime()
+    const e = new Date(item.end).getTime()
+    if (Number.isNaN(s) || Number.isNaN(e) || e <= s || e <= now) continue
+    if (e - s <= 4 * 3600_000) {
+      autoHealedScheduleTaskIds.add(item.taskId)
+      foundNew = true
+    }
+  }
+  return foundNew
+}
 
 async function load() {
   const seq = ++loadSeq
@@ -365,11 +406,22 @@ async function load() {
   try {
     const fromIso = toOffsetIso(scheduleRange.value.from)
     const toIso = toOffsetIso(scheduleRange.value.to)
-    const [planList, calShell] = await Promise.all([
+    let [planList, calShell] = await Promise.all([
       fetchPlans(fromIso, toIso),
       fetchCalendarView(fromIso, toIso).catch(() => null),
     ])
     if (seq !== loadSeq) return
+    if (calShell && hasUnplannedFixedSchedule(planList, calShell.items)) {
+      await replan(fromIso, toIso).catch(() => null)
+      if (seq !== loadSeq) return
+      const [healedPlans, healedCal] = await Promise.all([
+        fetchPlans(fromIso, toIso),
+        fetchCalendarView(fromIso, toIso).catch(() => null),
+      ])
+      if (seq !== loadSeq) return
+      planList = healedPlans
+      if (healedCal) calShell = healedCal
+    }
     plans.value = planList
     calendarItems.value = calShell?.items ?? []
 
@@ -541,6 +593,11 @@ function closePopover() {
   popoverRect.value = null
 }
 
+function goToArrange() {
+  closePopover()
+  void router.push({ name: 'arrange' })
+}
+
 /** 统一日历定位并短暂高亮某条日程（支持跨周/月视图自动切换与滚动） */
 async function focusPlanOnCalendar(targetDateIso: string, targetPlanId?: string | null, taskId?: string) {
   closePopover()
@@ -606,13 +663,18 @@ function handleSelectAllDay(entry: AllDayEntry, event: MouseEvent) {
   void router.push({ name: 'task-detail', params: { id: entry.taskId } })
 }
 
-/** 拖拽/拉伸/浮层微调统一改期入口（支持 5 秒撤销） */
-async function commitMove(plan: PlanItem, nextStartIso: string, nextEndIso: string) {
+/** 拖拽/拉伸/浮层微调统一改期入口（携带隐性反馈来源并支持 5 秒撤销回滚） */
+async function commitMove(
+  plan: PlanItem,
+  nextStartIso: string,
+  nextEndIso: string,
+  feedbackSource: MoveFeedbackSource = 'DRAG_MOVE',
+) {
   const prevStart = plan.start
   const prevEnd = plan.end
   actionBusy.value = true
   try {
-    const moved = await movePlan(plan.id, plan.version, nextStartIso, nextEndIso)
+    const moved = await movePlan(plan.id, plan.version, nextStartIso, nextEndIso, feedbackSource)
     const idx = plans.value.findIndex((p) => p.id === plan.id)
     if (idx >= 0) {
       const next = [...plans.value]
@@ -632,7 +694,13 @@ async function commitMove(plan: PlanItem, nextStartIso: string, nextEndIso: stri
       `已调整至 ${label}`,
       canRevert
         ? async () => {
-            const reverted = await movePlan(moved.id, moved.version, prevStart, prevEnd)
+            const reverted = await movePlan(
+              moved.id,
+              moved.version,
+              prevStart,
+              prevEnd,
+              'UNDO_REVERT',
+            )
             await load()
             void loadUpcomingPlans()
             flashHighlight(reverted.id)
@@ -651,8 +719,13 @@ async function commitMove(plan: PlanItem, nextStartIso: string, nextEndIso: stri
   }
 }
 
-function handleGridMove(plan: PlanItem, start: Date, end: Date) {
-  void commitMove(plan, toOffsetIso(start), toOffsetIso(end))
+function handleGridMove(
+  plan: PlanItem,
+  start: Date,
+  end: Date,
+  feedbackSource: MoveFeedbackSource,
+) {
+  void commitMove(plan, toOffsetIso(start), toOffsetIso(end), feedbackSource)
 }
 
 async function handleDoneTarget(target: PopoverTaskActionTarget) {
@@ -779,28 +852,11 @@ async function restoreTaskWithUndo(taskId: string) {
   await load()
   const stillHasPlan = plans.value.some((p) => p.taskId === taskId)
   if (!stillHasPlan) {
-    await replan()
+    await replan(toOffsetIso(scheduleRange.value.from), toOffsetIso(scheduleRange.value.to))
     await load()
   }
   void loadUpcomingPlans()
   ElMessage.success('已撤销操作')
-}
-
-async function runReplanAll() {
-  busy.value = true
-  closePopover()
-  try {
-    await replan()
-    ElMessage.success('已重新排程')
-    await load()
-    void loadUpcomingPlans()
-    void loadReminders()
-    if (viewMode.value === 'day') void loadMiniCalendarMarks(miniCalendarMonth.value)
-  } catch (error) {
-    notifyError(error)
-  } finally {
-    busy.value = false
-  }
 }
 
 // =========================================================================
@@ -1025,7 +1081,6 @@ onBeforeUnmount(() => {
       :period="periodHeader"
       :summary-text="periodSummaryText"
       :loading="loading"
-      :busy="busy"
       :exporting="exporting"
       :pending-reminder-count="reminders.length"
       :reminder-open="reminderOpen"
@@ -1035,7 +1090,6 @@ onBeforeUnmount(() => {
       @today="shiftRange(0)"
       @next="shiftRange(1)"
       @refresh="load"
-      @replan="runReplanAll"
       @export-png="handleExportPng"
       @export-pdf="handleExportPdf"
       @export-ics="handleExportIcs"
@@ -1053,8 +1107,9 @@ onBeforeUnmount(() => {
     <!-- 无日程时的轻量引导条（日视图右侧清单已有专属空态，周/月视图展示此条） -->
     <div v-if="!loading && plans.length === 0 && viewMode !== 'day'" class="sched-empty-bar">
       <span>当前时间范围暂无已排日程。可先去</span>
-      <RouterLink to="/inbox" class="sched-empty-bar__link">待办收件箱</RouterLink>
-      <span>确认事项，或点击右上角「重新排程」自动安排。</span>
+      <RouterLink to="/inbox" class="sched-empty-bar__link">待办信箱</RouterLink>
+      <span>确认事项，或</span>
+      <RouterLink to="/arrange" class="sched-empty-bar__link">前往日程安排 →</RouterLink>
     </div>
 
     <!-- 主工作区：周/月视图右侧挂可折叠提醒面板；日视图升级为「左侧舒展时间轴 + 右侧双卡聚焦侧栏」 -->
@@ -1072,7 +1127,7 @@ onBeforeUnmount(() => {
           :highlighted-plan-id="highlightedPlanId"
           :selected-deadline-id="selectedDeadline?.id"
           :highlighted-deadline-id="highlightedDeadlineId"
-          :busy="busy || actionBusy"
+          :busy="actionBusy"
           @select-plan="openPlanPopover"
           @select-multi-day="handleSelectAllDay"
           @select-deadline="openDeadlinePopover"
@@ -1106,7 +1161,7 @@ onBeforeUnmount(() => {
         :marked-day-keys="effectiveMiniMarks"
         :highlighted-plan-id="highlightedPlanId"
         :highlighted-deadline-id="highlightedDeadlineId"
-        :busy="busy || actionBusy"
+        :busy="actionBusy"
         @select-date="jumpToDayView"
         @browse-month="loadMiniCalendarMarks"
         @focus-plan="handleDaySidebarFocus"
@@ -1147,7 +1202,7 @@ onBeforeUnmount(() => {
       @move="commitMove"
       @done="handleDoneTarget"
       @replan-single="handleReplanSingle"
-      @schedule-unplanned="runReplanAll"
+      @go-arrange="goToArrange"
       @reopen="handleReopenTarget"
       @remove="handleRemoveTarget"
     />

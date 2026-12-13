@@ -1,5 +1,11 @@
 import { api, apiBlob } from './http'
-import type { TaskDetail, TaskDetailFull, TaskRevisionItem } from '../types/api'
+import type {
+  BatchOptimizeResult,
+  TaskDetail,
+  TaskDetailFull,
+  TaskOptimizeActionResult,
+  TaskRevisionItem,
+} from '../types/api'
 
 /** 任务详情：含来源原文与判读依据（字段区间 + 置信度明细） */
 export function getTask(id: string): Promise<TaskDetailFull> {
@@ -59,4 +65,34 @@ export function reopenTask(taskId: string, version?: number): Promise<TaskDetail
 export function exportTasksCsv(status?: string): Promise<Blob> {
   const query = status ? `?${new URLSearchParams({ status }).toString()}` : ''
   return apiBlob(`/export/tasks.csv${query}`)
+}
+
+/** 单条手动触发 AI 优化（异步派发，立即返回 PENDING 状态） */
+export function optimizeTask(
+  taskId: string,
+  version?: number,
+): Promise<TaskOptimizeActionResult> {
+  return api<TaskOptimizeActionResult>({
+    url: `/tasks/${taskId}/ai-optimize`,
+    method: 'post',
+    headers: version === undefined ? {} : { 'If-Match': String(version) },
+  })
+}
+
+/** 批量手动触发 AI 优化（自动跳过已优化/进行中条目，后台按用户并发限流） */
+export function batchOptimizeTasks(taskIds: string[]): Promise<BatchOptimizeResult> {
+  return api<BatchOptimizeResult>({
+    url: '/tasks/batch/ai-optimize',
+    method: 'post',
+    data: { taskIds },
+  })
+}
+
+/** 一键还原原文：从 raw_snapshot 恢复规则抽取字段并重置为 NONE */
+export function restoreTaskOriginal(taskId: string, version?: number): Promise<TaskDetail> {
+  return api<TaskDetail>({
+    url: `/tasks/${taskId}/ai-restore`,
+    method: 'post',
+    headers: version === undefined ? {} : { 'If-Match': String(version) },
+  })
 }

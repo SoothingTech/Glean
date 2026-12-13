@@ -500,6 +500,66 @@ class PlanIntegrationTest {
         cleanup();
     }
 
+    /** 固定时段 SCHEDULE 任务（含 30 分钟 APPOINTMENT 与超过 14 天的跨月日程）：人工确认立即落块并支持一键撤销 */
+    @Test
+    void manualConfirmImmediatelyPlacesShortAndFarFutureAppointmentSchedulesAndSupportsUndo() throws Exception {
+        Session s = newSession();
+        OffsetDateTime farDay = OffsetDateTime.now(ZONE).plusDays(20).truncatedTo(ChronoUnit.DAYS);
+        OffsetDateTime start = farDay.plusHours(9);
+        OffsetDateTime end = start.plusMinutes(30);
+
+        UUID fragmentId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO message_fragment (id, user_id, source_id, text, fingerprint, prefiltered, truncated, metadata, captured_at, created_at) "
+                        + "VALUES (?, ?, 'MANUAL', '跨月期末考试', ?, true, false, '{}'::jsonb, now(), now())",
+                fragmentId, s.userId(), "fp:v1:" + UUID.randomUUID().toString().replace("-", ""));
+        UUID taskId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO task (id, user_id, source_message_id, title, type, window_start, window_end, time_precision, confidence, status, evidence, version, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, '参加跨月期末考试', '约定', ?, ?, 'MINUTE', 0.90, 'PENDING_CONFIRM', '{}'::jsonb, 0, now(), now())",
+                taskId, s.userId(), fragmentId, start, end);
+        tasks.add(taskId);
+        fragments.add(fragmentId);
+
+        // 1. 人工点击「确认入程」→ 立即落块并流转为 SCHEDULED
+        MvcResult confirmRes = mockMvc.perform(post("/api/v1/tasks/" + taskId + "/confirm")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode confirmedTask = objectMapper.readTree(confirmRes.getResponse().getContentAsString()).path("data");
+        assertThat(confirmedTask.path("status").asString()).isEqualTo("SCHEDULED");
+
+        // 2. 无需调用 replan，在 +20 天的周视图直接可查到 09:00-09:30 排程块
+        MvcResult rangeRes = mockMvc.perform(get("/api/v1/plans")
+                        .param("from", farDay.toString())
+                        .param("to", farDay.plusDays(7).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode plans = objectMapper.readTree(rangeRes.getResponse().getContentAsString()).path("data");
+        assertThat(plans.size()).isEqualTo(1);
+        assertThat(OffsetDateTime.parse(plans.get(0).path("start").asString())).isEqualTo(start);
+        assertThat(OffsetDateTime.parse(plans.get(0).path("end").asString())).isEqualTo(end);
+
+        // 3. 5 秒内点击「撤销」→ 穿透 system:plan 派生修订，完整退回 PENDING_CONFIRM 且周视图隐藏该块
+        MvcResult undoRes = mockMvc.perform(post("/api/v1/tasks/" + taskId + "/undo")
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(undoRes.getResponse().getContentAsString())
+                .path("data").path("status").asString()).isEqualTo("PENDING_CONFIRM");
+
+        MvcResult afterUndoRange = mockMvc.perform(get("/api/v1/plans")
+                        .param("from", farDay.toString())
+                        .param("to", farDay.plusDays(7).toString())
+                        .header("Authorization", "Bearer " + s.accessToken()))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(objectMapper.readTree(afterUndoRange.getResponse().getContentAsString())
+                .path("data").size()).isZero();
+        cleanup();
+    }
+
     private void expectConsentDenied(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
                                      Session s) throws Exception {
         mockMvc.perform(request.header("Authorization", "Bearer " + s.accessToken()))

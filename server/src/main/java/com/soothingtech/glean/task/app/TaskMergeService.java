@@ -391,7 +391,7 @@ public class TaskMergeService {
             boolean nowHasTime = hasAnyTime(target);
             String prec = target.getTimePrecision();
             boolean preciseTime = nowHasTime && !"RANGE".equalsIgnoreCase(prec);
-            boolean timeDefaulted = nowHasTime && "DAY".equalsIgnoreCase(prec) && target.getDeadline() != null;
+            boolean timeDefaulted = nowHasTime && "DAY".equalsIgnoreCase(prec);
             boolean titleRecognized = !isFallbackTitle(target.getTitle()) && target.getDegradedReason() == null;
 
             TriagePolicy.Decision refreshed = triagePolicy.decide(

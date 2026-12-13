@@ -16,7 +16,13 @@ public record UserProfileUpdate(
     public record Entry(
             String id,
             String category,
-            String content
+            String content,
+            String source,
+            Boolean locked
     ) {
+        /** 向后兼容旧 3 参构造 */
+        public Entry(String id, String category, String content) {
+            this(id, category, content, null, null);
+        }
     }
 }

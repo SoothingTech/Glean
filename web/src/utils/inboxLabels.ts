@@ -43,7 +43,7 @@ export interface ReasonMeta {
 export const REASON_META: Record<string, ReasonMeta> = {
   TIME_DEFAULTED: {
     code: 'TIME_DEFAULTED',
-    label: '时间已按默认截止补全，请核对',
+    label: '仅识别到日期，请核对具体时刻',
     tone: 'warn',
   },
   TIME_MISSING: {
@@ -95,6 +95,8 @@ export interface AutoScheduleModeMeta {
   recommended?: boolean
   shortLabel: string
   desc: string
+  /** 对应档位的 AI 调用与 Token 消耗策略提示 */
+  aiPolicyHint: string
 }
 
 export const AUTO_SCHEDULE_MODES: AutoScheduleModeMeta[] = [
@@ -103,6 +105,7 @@ export const AUTO_SCHEDULE_MODES: AutoScheduleModeMeta[] = [
     name: '保守模式',
     shortLabel: '保守模式',
     desc: '所有识别到的待办均先进入收件箱，由人工确认后再写入日程。',
+    aiPolicyHint: 'AI 策略：0 自动消耗，仅走本地规则；支持收件箱单条或批量手动触发 AI 优化。',
   },
   {
     code: 'BALANCED',
@@ -110,12 +113,14 @@ export const AUTO_SCHEDULE_MODES: AutoScheduleModeMeta[] = [
     recommended: true,
     shortLabel: '平衡模式',
     desc: '高置信度 + 要素齐全 + 无时间冲突的事项自动入程；信息模糊、缺关键要素或存在时间冲突的事项拦入「待确认」；低置信度/闲聊类进入「候选」。',
+    aiPolicyHint: 'AI 策略：正式待办与自动入程事项自动优化，候选/闲聊不消耗 Token。',
   },
   {
     code: 'AGGRESSIVE',
     name: '全自动模式',
     shortLabel: '全自动模式',
     desc: '中高置信度事项优先自动入程，仅在严重冲突或关键时间缺失时拦入「待确认」。',
+    aiPolicyHint: 'AI 策略：全量托管，有效消息均由 AI 优化评估，中高置信自动入程。',
   },
 ]
 
@@ -172,7 +177,7 @@ export function resolveReasons(item: InboxItem): ReasonMeta[] {
     derived.push(REASON_META.TIME_MISSING)
   } else if (precision === 'RANGE') {
     derived.push(REASON_META.TIME_VAGUE)
-  } else if (precision === 'DAY' && item.deadline) {
+  } else if (precision === 'DAY') {
     derived.push(REASON_META.TIME_DEFAULTED)
   }
 

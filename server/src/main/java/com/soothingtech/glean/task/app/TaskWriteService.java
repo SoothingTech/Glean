@@ -15,6 +15,9 @@ import com.soothingtech.glean.task.domain.TaskRevision;
 import com.soothingtech.glean.task.domain.TaskRevisionRepository;
 import com.soothingtech.glean.task.domain.TaskStatus;
 import com.soothingtech.glean.task.domain.TaskType;
+import com.soothingtech.glean.task.facade.TaskConfirmedEvent;
+import com.soothingtech.glean.task.facade.TaskLifecycleFeedbackEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,6 +55,7 @@ public class TaskWriteService {
     private final TaskRevisionRepository revisionRepository;
     private final TaskQueryService queryService;
     private final ConsentFacade consentFacade;
+    private final ApplicationEventPublisher eventPublisher;
     /** TaskClosed 事件发布（5.4.2）；发布失败只告警，不影响写入 */
     private final org.springframework.data.redis.core.StringRedisTemplate redis;
     private final String taskClosedStreamKey;
@@ -61,6 +65,7 @@ public class TaskWriteService {
                             TaskRevisionRepository revisionRepository,
                             TaskQueryService queryService,
                             ConsentFacade consentFacade,
+                            ApplicationEventPublisher eventPublisher,
                             org.springframework.data.redis.core.StringRedisTemplate redis,
                             @org.springframework.beans.factory.annotation.Value(
                                     "${glean.events.task-closed-key:glean:events:task_closed}")
@@ -72,6 +77,7 @@ public class TaskWriteService {
         this.revisionRepository = revisionRepository;
         this.queryService = queryService;
         this.consentFacade = consentFacade;
+        this.eventPublisher = eventPublisher;
         this.redis = redis;
         this.taskClosedStreamKey = taskClosedStreamKey;
         this.taskClosedMaxLen = taskClosedMaxLen;
@@ -155,6 +161,14 @@ public class TaskWriteService {
         // 否则修订记录会与建任务时的 version=0 撞唯一键 (task_id, version)
         Task saved = taskRepository.saveAndFlush(task);
         record(saved, TaskRevision.ACTION_UPDATED, before);
+        boolean windowTouched = request.windowStart() != null || request.windowEnd() != null
+                || (request.clear() != null && (request.clear().contains("windowStart")
+                        || request.clear().contains("windowEnd")));
+        if (windowTouched
+                && saved.getWindowStart() != null
+                && (saved.getStatus() == TaskStatus.CONFIRMED || saved.getStatus() == TaskStatus.SCHEDULED)) {
+            eventPublisher.publishEvent(new TaskConfirmedEvent(userId, saved.getId()));
+        }
         return queryService.detail(userId, taskId);
     }
 
@@ -202,6 +216,15 @@ public class TaskWriteService {
         Task saved = taskRepository.saveAndFlush(task);
         record(saved, TaskRevision.ACTION_REOPENED, before);
         if (current == TaskStatus.CONFIRMED || current == TaskStatus.SCHEDULED) {
+            eventPublisher.publishEvent(new TaskLifecycleFeedbackEvent(
+                    userId,
+                    saved.getId(),
+                    TaskLifecycleFeedbackEvent.ACTION_REOPEN_INBOX,
+                    saved.getType() == null ? null : saved.getType().code(),
+                    saved.getTitle(),
+                    saved.getPlaceText(),
+                    saved.getDeadline(),
+                    OffsetDateTime.now()));
             publishTaskClosedAfterCommit(userId, taskId, TaskStatus.PENDING_CONFIRM);
         }
         return queryService.detail(userId, taskId);
@@ -215,10 +238,18 @@ public class TaskWriteService {
     public TaskDetailView undo(UUID userId, UUID taskId) {
         requireWritable(userId);
         Task task = load(userId, taskId);
-        TaskRevision last = revisionRepository
-                .findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, 1))
-                .stream().findFirst()
-                .orElseThrow(() -> new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "没有可撤销的变更"));
+        java.util.List<TaskRevision> recent = revisionRepository
+                .findByTaskIdOrderByVersionDesc(taskId, PageRequest.of(0, 2));
+        if (recent.isEmpty()) {
+            throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "没有可撤销的变更");
+        }
+        TaskRevision last = recent.get(0);
+        // 若确认入程后系统紧接着自动追加了 system:plan -> SCHEDULED 派生修订，穿透回滚到触发该入程的原始动作
+        if ("SCHEDULED".equals(last.getAction())
+                && "system:plan".equals(last.getActor())
+                && recent.size() > 1) {
+            last = recent.get(1);
+        }
 
         if (TaskRevision.ACTION_UNDONE.equals(last.getAction())) {
             throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "最近一次变更已被撤销");
@@ -233,10 +264,28 @@ public class TaskWriteService {
             throw new BizException(ErrorCodes.TASK_UNDO_EXPIRED, 409, "该变更不可撤销");
         }
 
+        TaskStatus current = task.getStatus();
         Map<String, Object> before = snapshot(task);
         task.restoreStatus(previous);
         Task saved = taskRepository.saveAndFlush(task);
         record(saved, TaskRevision.ACTION_UNDONE, before);
+        if ((current == TaskStatus.CONFIRMED || current == TaskStatus.SCHEDULED)
+                && previous != TaskStatus.CONFIRMED
+                && previous != TaskStatus.SCHEDULED) {
+            publishTaskClosedAfterCommit(userId, taskId, previous);
+        }
+        if ((current == TaskStatus.DONE || current == TaskStatus.PENDING_CONFIRM)
+                && (previous == TaskStatus.CONFIRMED || previous == TaskStatus.SCHEDULED)) {
+            eventPublisher.publishEvent(new TaskLifecycleFeedbackEvent(
+                    userId,
+                    saved.getId(),
+                    TaskLifecycleFeedbackEvent.ACTION_UNDO_REVERT,
+                    saved.getType() == null ? null : saved.getType().code(),
+                    saved.getTitle(),
+                    saved.getPlaceText(),
+                    saved.getDeadline(),
+                    OffsetDateTime.now()));
+        }
         return queryService.detail(userId, taskId);
     }
 
@@ -246,8 +295,12 @@ public class TaskWriteService {
         Task task = load(userId, taskId);
         checkVersion(task, expectedVersion);
 
-        // 同状态幂等：重复确认/完成不报错，也不写修订
-        if (task.getStatus() == target) {
+        // 同状态（或确认时已进入 SCHEDULED）幂等：重复确认/完成不报错，也不写修订
+        if (task.getStatus() == target
+                || (target == TaskStatus.CONFIRMED && task.getStatus() == TaskStatus.SCHEDULED)) {
+            if (target == TaskStatus.CONFIRMED && task.getStatus() == TaskStatus.CONFIRMED) {
+                eventPublisher.publishEvent(new TaskConfirmedEvent(userId, task.getId()));
+            }
             return queryService.detail(userId, taskId);
         }
 
@@ -255,7 +308,20 @@ public class TaskWriteService {
         task.changeStatus(target);   // 非法迁移抛 E2006
         Task saved = taskRepository.saveAndFlush(task);
         record(saved, action, before);
-        if (target == TaskStatus.DONE || target == TaskStatus.CANCELLED) {
+        if (target == TaskStatus.CONFIRMED) {
+            eventPublisher.publishEvent(new TaskConfirmedEvent(userId, saved.getId()));
+        } else if (target == TaskStatus.DONE || target == TaskStatus.CANCELLED) {
+            if (target == TaskStatus.DONE) {
+                eventPublisher.publishEvent(new TaskLifecycleFeedbackEvent(
+                        userId,
+                        saved.getId(),
+                        TaskLifecycleFeedbackEvent.ACTION_TASK_DONE,
+                        saved.getType() == null ? null : saved.getType().code(),
+                        saved.getTitle(),
+                        saved.getPlaceText(),
+                        saved.getDeadline(),
+                        OffsetDateTime.now()));
+            }
             publishTaskClosedAfterCommit(userId, taskId, target);
         }
         return queryService.detail(userId, taskId);

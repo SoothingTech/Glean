@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { PlanItem } from '@/types/api'
+import type { MoveFeedbackSource, PlanItem } from '@/types/api'
 import { useScheduleDrag } from '@/composables/useScheduleDrag'
 import {
   ACTIVE_END_HOUR,
@@ -47,7 +47,7 @@ const emit = defineEmits<{
   selectDeadline: [marker: DeadlineMarker, rect: PopoverRect]
   jumpDeadline: [marker: DeadlineMarker]
   selectDayHeader: [day: Date]
-  movePlan: [plan: PlanItem, start: Date, end: Date]
+  movePlan: [plan: PlanItem, start: Date, end: Date, feedbackSource: MoveFeedbackSource]
 }>()
 
 const isDay = computed(() => props.viewMode === 'day')
@@ -202,8 +202,8 @@ function buildScaleForRange(rangeStartMin: number, rangeEndMin: number): Elastic
   if (isDay.value) {
     const dayPlans = rawPlansByDay.value[0] ?? []
     const events: ElasticIntervalInput[] = dayPlans
-      .filter((p) => p.endMin > rangeStartMin && p.startMin < rangeEndMin)
       .map((p) => ({ startMin: p.startMin, endMin: p.endMin }))
+      .filter((p) => p.endMin > rangeStartMin && p.startMin < rangeEndMin)
     const day = props.days[0]
     const ddls: ElasticDdlInput[] = day
       ? (props.deadlinesByDay[dayKey(day)] ?? [])
@@ -222,8 +222,8 @@ function buildScaleForRange(rangeStartMin: number, rangeEndMin: number): Elastic
 
   const eventsByDay: ElasticIntervalInput[][] = rawPlansByDay.value.map((list) =>
     list
-      .filter((p) => p.endMin > rangeStartMin && p.startMin < rangeEndMin)
-      .map((p) => ({ startMin: p.startMin, endMin: p.endMin })),
+      .map((p) => ({ startMin: p.startMin, endMin: p.endMin }))
+      .filter((p) => p.endMin > rangeStartMin && p.startMin < rangeEndMin),
   )
   const ddlsByDay: ElasticDdlInput[][] = props.days.map((day) =>
     (props.deadlinesByDay[dayKey(day)] ?? [])
@@ -675,7 +675,8 @@ const { drag, dragPreview, startDragSession, shouldSuppressCardClick } = useSche
   lateExpanded,
   expandOffHours: expandOffHoursDuringDrag,
   onBeforeStart: closeMergedDdlDropdown,
-  onCommitMove: (plan, start, end) => emit('movePlan', plan, start, end),
+  onCommitMove: (plan, start, end, mode) =>
+    emit('movePlan', plan, start, end, mode === 'move' ? 'DRAG_MOVE' : 'RESIZE_DURATION'),
 })
 
 function openCardDetail(item: PositionedPlan, event: MouseEvent | KeyboardEvent) {
@@ -685,14 +686,15 @@ function openCardDetail(item: PositionedPlan, event: MouseEvent | KeyboardEvent)
   const el = target ?? (event.currentTarget as HTMLElement | null)
   if (!el) return
   const r = el.getBoundingClientRect()
-  emit('selectPlan', item.plan, {
+  const rect: PopoverRect = {
     top: r.top,
     left: r.left,
     right: r.right,
     bottom: r.bottom,
     width: r.width,
     height: r.height,
-  })
+  }
+  emit('selectPlan', item.plan, rect)
 }
 
 // =========================================================================
@@ -933,7 +935,9 @@ onBeforeUnmount(() => {
               v-for="item in layoutByDay[dayIdx]"
               :key="`${item.plan.id}-${dayIdx}`"
               class="tgrid__event-wrap"
-              :class="{ 'is-stacked': item.hasVisualStackGap }"
+              :class="{
+                'is-stacked': item.hasVisualStackGap,
+              }"
               :style="cardWrapperStyle(item)"
             >
               <ScheduleEventCard
@@ -1082,7 +1086,14 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 轻量交互可发现性底栏 -->
-    <div class="tgrid__hint-foot">
+    <div v-if="isPreviewActive" class="tgrid__hint-foot tgrid__hint-foot--preview">
+      <span>AI 排程内联预览（尚未落库）</span>
+      <span class="tgrid__hint-dot" aria-hidden="true">·</span>
+      <span>左键点击浅绿虚线块查看个性化 AI 排程说明</span>
+      <span class="tgrid__hint-dot" aria-hidden="true">·</span>
+      <span>悬停新位置可高亮对应原位置</span>
+    </div>
+    <div v-else class="tgrid__hint-foot">
       <span>左键查看详情</span>
       <span class="tgrid__hint-dot" aria-hidden="true">·</span>
       <span>按住右键拖动改期</span>
@@ -1847,6 +1858,14 @@ onBeforeUnmount(() => {
   font-weight: 500;
 }
 
+.tgrid__event-wrap.is-origin-highlight {
+  z-index: 11 !important;
+}
+
+.tgrid__event-wrap--preview {
+  pointer-events: auto;
+}
+
 .tgrid__hint-foot {
   display: flex;
   flex-wrap: wrap;
@@ -1858,6 +1877,12 @@ onBeforeUnmount(() => {
   background: #fafcfb;
   font-size: 11.5px;
   color: var(--muted, #64748b);
+}
+
+.tgrid__hint-foot--preview {
+  background: #f3faf7;
+  color: var(--pine-deep, #145346);
+  border-top-color: var(--pine-border, #cbe5dc);
 }
 
 .tgrid__hint-dot {

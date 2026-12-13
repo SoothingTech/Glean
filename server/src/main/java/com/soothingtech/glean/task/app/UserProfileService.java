@@ -68,12 +68,13 @@ public class UserProfileService {
 
         List<UserProfileEntry> entries = update.entries() == null
                 ? current.entries()
-                : normalize(update.entries());
+                : normalize(update.entries(), current.entries());
         if (enabled && entries.isEmpty()) {
             throw badRequest("启用用户信息库时至少填写一条信息");
         }
 
-        UserProfileStore.ProfileData saved = store.save(userId, enabled, entries);
+        boolean userDisabled = !enabled;
+        UserProfileStore.ProfileData saved = store.save(userId, enabled, entries, userDisabled);
         audit.record(userId, ACTION_UPDATE, auditPayload(saved, llmActive(userId)));
         return view(userId);
     }
@@ -89,12 +90,21 @@ public class UserProfileService {
         return llmConfigStore.resolve(userId).isActive();
     }
 
-    private static List<UserProfileEntry> normalize(List<UserProfileUpdate.Entry> raw) {
+    private static List<UserProfileEntry> normalize(List<UserProfileUpdate.Entry> raw,
+                                                    List<UserProfileEntry> existingEntries) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
         if (raw.size() > UserProfileStore.MAX_ENTRIES) {
             throw badRequest("用户信息库最多保存 " + UserProfileStore.MAX_ENTRIES + " 条");
+        }
+        Map<String, UserProfileEntry> existingById = new LinkedHashMap<>();
+        if (existingEntries != null) {
+            for (UserProfileEntry existing : existingEntries) {
+                if (existing != null && existing.id() != null) {
+                    existingById.put(existing.id(), existing);
+                }
+            }
         }
         OffsetDateTime now = OffsetDateTime.now(Times.ZONE);
         List<UserProfileEntry> entries = new ArrayList<>();
@@ -115,11 +125,26 @@ public class UserProfileService {
                 id = UUID.randomUUID().toString();
                 ids.add(id);
             }
+            UserProfileEntry prev = existingById.get(id);
+            String source = item.source() != null
+                    ? UserProfileEntry.normalizeSource(item.source())
+                    : (prev != null ? prev.source() : UserProfileEntry.SOURCE_MANUAL);
+            boolean locked;
+            if (item.locked() != null) {
+                locked = item.locked();
+            } else if (prev != null && prev.isAiLearned() && !content.equals(prev.content())) {
+                // 用户手动编辑 AI 自动学习的习惯时，自动锁定防止被下一次 AI 提炼覆盖
+                locked = true;
+            } else {
+                locked = prev != null && prev.locked();
+            }
             entries.add(new UserProfileEntry(
                     id,
                     UserProfileEntry.normalizeCategory(item.category()),
                     content,
-                    now));
+                    now,
+                    source,
+                    locked));
         }
         return List.copyOf(entries);
     }

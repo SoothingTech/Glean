@@ -206,11 +206,15 @@ export function formatTaskSourceLine(source?: TaskSourceDetail | null): { badge:
   }
 }
 
-/** 清理 AI 排程说明，屏蔽底层求解器代码 */
-export function formatScheduleReason(reason?: string | null): string {
-  const text = reason?.trim()
-  if (text) return text
-  return '根据空闲时段与任务约束自动安排在此时间段。'
+/**
+ * 仅当排程来源为真实 AI 排程（scheduleSource === 'AI'）且个性化理由非空时返回说明文案；
+ * 规则排程（RULE）与手动改期（MANUAL）一律返回空字符串，彻底移除假 AI 模板文案。
+ */
+export function getAiPlanReason(
+  plan?: { scheduleSource?: string | null; aiPlanReason?: string | null } | null,
+): string {
+  if (!plan || plan.scheduleSource !== 'AI') return ''
+  return plan.aiPlanReason?.trim() ?? ''
 }
 
 export type ReminderSemanticTone = 'soon' | 'pending' | 'overdue'

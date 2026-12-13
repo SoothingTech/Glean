@@ -1,6 +1,8 @@
 package com.soothingtech.glean.task.llm;
 
+import java.net.URI;
 import java.time.OffsetDateTime;
+import java.util.Locale;
 
 /**
  * 一次生效的大模型配置（内存态，含明文 API Key）。
@@ -42,6 +44,38 @@ public record LlmConfig(
 
     public boolean hasApiKey() {
         return notBlank(apiKey);
+    }
+
+    /** 是否为免 API Key 的本机模型端点（Ollama / localhost / 127.0.0.1） */
+    public boolean isLocalEndpoint() {
+        if (provider != null && "ollama".equalsIgnoreCase(provider.trim())) {
+            return true;
+        }
+        if (!notBlank(baseUrl)) {
+            return false;
+        }
+        try {
+            String host = URI.create(baseUrl.trim()).getHost();
+            if (host == null) {
+                return false;
+            }
+            String lower = host.toLowerCase(Locale.ROOT);
+            return "localhost".equals(lower)
+                    || "127.0.0.1".equals(lower)
+                    || "::1".equals(lower)
+                    || "[::1]".equals(lower)
+                    || "host.docker.internal".equals(lower);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 是否可用于待办 AI 优化：
+     * 必须打开「启用大模型抽取」开关、配置有效地址与模型，且云端供应商必须具备 API Key（本地 Ollama 允许无 Key）。
+     */
+    public boolean isReadyForOptimize() {
+        return isActive() && (hasApiKey() || isLocalEndpoint());
     }
 
     /** 只暴露末四位，供界面确认；绝不返回明文 */

@@ -14,6 +14,7 @@ const route = useRoute()
 
 const primaryNav = [
   { name: 'calendar', label: '我的日程' },
+  { name: 'arrange', label: '日程安排' },
   { name: 'inbox', label: '待办信箱' },
   { name: 'ingest', label: '信息采集' },
   { name: 'consent', label: '权限控制' },
@@ -84,6 +85,39 @@ async function signOut() {
           >
             <rect x="3" y="4" width="18" height="17" rx="3" />
             <path d="M8 2v4M16 2v4M3 10h18" />
+          </svg>
+          <svg
+            v-else-if="item.name === 'arrange'"
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <line x1="4" y1="6" x2="20" y2="6" />
+            <circle cx="9" cy="6" r="2" fill="currentColor" stroke="none" />
+            <line x1="4" y1="12" x2="20" y2="12" />
+            <circle cx="15" cy="12" r="2" fill="currentColor" stroke="none" />
+            <line x1="4" y1="18" x2="20" y2="18" />
+            <circle cx="11" cy="18" r="2" fill="currentColor" stroke="none" />
+          </svg>
+          <svg
+            v-else-if="item.name === 'inbox'"
+            class="nav__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2" />
+            <rect x="9" y="3" width="6" height="4" rx="1" />
+            <path d="M9 12l2 2 4-4" />
           </svg>
           <svg
             v-else-if="item.name === 'ingest'"
@@ -160,7 +194,10 @@ async function signOut() {
     </aside>
 
     <main class="shell__main">
-      <div class="shell__content" :class="{ 'shell__content--wide': route.name === 'calendar' }">
+      <div
+        class="shell__content"
+        :class="{ 'shell__content--wide': route.name === 'calendar' || route.name === 'arrange' }"
+      >
         <RouterView />
       </div>
     </main>
