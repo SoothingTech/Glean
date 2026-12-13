@@ -11,9 +11,10 @@ const props = defineProps<{
   canBatch: boolean
   batchMode: boolean
   selectedCount: number
+  optimizableSelectedCount: number
   allSelected: boolean
   batchLimit: number
-  batchBusy: 'CONFIRM' | 'CANCEL' | null
+  batchBusy: 'CONFIRM' | 'CANCEL' | 'OPTIMIZE' | null
 }>()
 
 const emit = defineEmits<{
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   toggleAll: []
   batchConfirm: []
   batchCancel: []
+  batchAiOptimize: []
   clearSelection: []
 }>()
 
@@ -101,9 +103,19 @@ function exitBatch() {
 
         <div class="inbox-bar__batch-right">
           <el-button
+            v-if="optimizableSelectedCount > 0"
+            size="small"
+            class="inbox-bar__ai-btn"
+            :disabled="overLimit || batchBusy !== null"
+            :loading="batchBusy === 'OPTIMIZE'"
+            @click="emit('batchAiOptimize')"
+          >
+            ✨ 批量 AI 优化 ({{ optimizableSelectedCount }}条)
+          </el-button>
+          <el-button
             size="small"
             type="primary"
-            :disabled="selectedCount === 0 || overLimit"
+            :disabled="selectedCount === 0 || overLimit || batchBusy !== null"
             :loading="batchBusy === 'CONFIRM'"
             @click="emit('batchConfirm')"
           >
@@ -111,7 +123,7 @@ function exitBatch() {
           </el-button>
           <el-button
             size="small"
-            :disabled="selectedCount === 0 || overLimit"
+            :disabled="selectedCount === 0 || overLimit || batchBusy !== null"
             :loading="batchBusy === 'CANCEL'"
             @click="emit('batchCancel')"
           >
@@ -180,6 +192,18 @@ function exitBatch() {
 .inbox-bar__warn {
   font-size: 12px;
   color: var(--warn, #b45309);
+}
+
+.inbox-bar__ai-btn {
+  background: #ffffff;
+  border-color: var(--pine-border, #cbe5dc);
+  color: var(--pine-deep, #145346);
+}
+
+.inbox-bar__ai-btn:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: var(--pine, #1b6b5a);
+  color: var(--pine, #1b6b5a);
 }
 
 .batch-slide-enter-active,

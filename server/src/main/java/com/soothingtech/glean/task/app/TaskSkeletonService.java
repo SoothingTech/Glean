@@ -6,12 +6,16 @@ import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.ingest.facade.MessageFragment;
 import com.soothingtech.glean.ingest.facade.MessageQueryFacade;
 import com.soothingtech.glean.task.ai.AiPreviewStore;
+import com.soothingtech.glean.task.domain.AiOptimizeStatus;
 import com.soothingtech.glean.task.domain.Task;
+import com.soothingtech.glean.task.domain.TaskMergedSource;
+import com.soothingtech.glean.task.domain.TaskMergedSourceRepository;
 import com.soothingtech.glean.task.domain.TaskRepository;
 import com.soothingtech.glean.task.domain.TaskRevision;
 import com.soothingtech.glean.task.domain.TaskRevisionRepository;
 import com.soothingtech.glean.task.domain.TaskStatus;
 import com.soothingtech.glean.task.domain.TaskType;
+import com.soothingtech.glean.task.facade.TaskConfirmedEvent;
 import com.soothingtech.glean.task.config.ExtractionProperties;
 import com.soothingtech.glean.task.extract.Draft;
 import com.soothingtech.glean.task.extract.ExtractionGateway;
@@ -23,10 +27,14 @@ import com.soothingtech.glean.task.extract.PlaceMatch;
 import com.soothingtech.glean.task.extract.RuleExtractor;
 import com.soothingtech.glean.task.extract.TimePrecision;
 import com.soothingtech.glean.task.config.TriageProperties;
+import com.soothingtech.glean.task.optimize.InboxOptimizePolicy;
+import com.soothingtech.glean.task.optimize.InboxOptimizeSkill;
+import com.soothingtech.glean.task.profile.UserProfileStore;
 import com.soothingtech.glean.task.triage.ConfidenceCalculator;
 import com.soothingtech.glean.task.triage.TriagePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -80,8 +88,15 @@ public class TaskSkeletonService {
     private final TaskMergeService taskMergeService;
     /** AI 处理预览缓存：提交时优先复用，避免二次调用模型 */
     private final AiPreviewStore aiPreviewStore;
+    /** 三档模式联动与异步待办优化调度 */
+    private final InboxOptimizePolicy optimizePolicy;
+    private final InboxOptimizeSkill optimizeSkill;
+    private final InboxOptimizeService optimizeService;
+    private final TaskMergedSourceRepository mergedSourceRepository;
+    private final UserProfileStore userProfileStore;
+    private final ApplicationEventPublisher eventPublisher;
 
-public TaskSkeletonService(TaskRepository taskRepository,
+    public TaskSkeletonService(TaskRepository taskRepository,
                                TaskRevisionRepository revisionRepository,
                                MessageQueryFacade messageQueryFacade,
                                ConsentFacade consentFacade,
@@ -91,8 +106,13 @@ public TaskSkeletonService(TaskRepository taskRepository,
                                TriagePolicy triagePolicy,
                                TriageProperties triageProperties,
                                TaskMergeService taskMergeService,
-                               AiPreviewStore aiPreviewStore) 
-{
+                               AiPreviewStore aiPreviewStore,
+                               InboxOptimizePolicy optimizePolicy,
+                               InboxOptimizeSkill optimizeSkill,
+                               InboxOptimizeService optimizeService,
+                               TaskMergedSourceRepository mergedSourceRepository,
+                               UserProfileStore userProfileStore,
+                               ApplicationEventPublisher eventPublisher) {
         this.taskRepository = taskRepository;
         this.revisionRepository = revisionRepository;
         this.messageQueryFacade = messageQueryFacade;
@@ -104,7 +124,13 @@ public TaskSkeletonService(TaskRepository taskRepository,
         this.triageProperties = triageProperties;
         this.taskMergeService = taskMergeService;
         this.aiPreviewStore = aiPreviewStore;
-}
+        this.optimizePolicy = optimizePolicy;
+        this.optimizeSkill = optimizeSkill;
+        this.optimizeService = optimizeService;
+        this.mergedSourceRepository = mergedSourceRepository;
+        this.userProfileStore = userProfileStore;
+        this.eventPublisher = eventPublisher;
+    }
 
     /**
      * 由事件载荷建任务骨架。
@@ -143,18 +169,25 @@ public TaskSkeletonService(TaskRepository taskRepository,
         // 时间以消息捕获时间为基准，而不是 now()：补投的旧消息也要算对（#31）
         java.time.OffsetDateTime basis = fragment.get().capturedAt() != null
                 ? fragment.get().capturedAt() : capturedAt;
+        AutoScheduleMode mode = consentFacade.autoScheduleMode(userId);
+        boolean llmReady = optimizeSkill.isReady(userId);
         ExtractionRequest modelRequest = new ExtractionRequest(
                 truncateForModel(originText, extractionProperties.getMaxInputChars()), basis, userId);
         Optional<AiPreviewStore.PreviewResult> previewDraft = previewDraft(userId, fragment.get(), originText);
-        // 规则初筛未命中的消息：只有大模型启用或已有 AI 预览时才继续建任务
+        // 规则初筛未命中的消息：
+        // - 有人工「AI处理」预览时直接放行复用；
+        // - 仅全自动模式（AGGRESSIVE）且模型启用时由模型兜底判断是否为有效待办；
+        // - 保守模式（0自动消耗）与平衡模式（跳过低置信/闲聊）直接跳过，避免浪费 Token。
         if (!fragment.get().prefiltered() && previewDraft.isEmpty()
-                && !extractionGateway.isEnabled(modelRequest)) {
-            log.debug("规则未命中且大模型未启用，跳过建任务 messageId={}", messageId);
+                && (mode != AutoScheduleMode.AGGRESSIVE || !extractionGateway.isEnabled(modelRequest))) {
+            log.debug("规则未命中且当前模式不自动调模型，跳过建任务 messageId={} mode={}", messageId, mode);
             return false;
         }
+        boolean allowSyncModelForNonHit = !fragment.get().prefiltered() && mode == AutoScheduleMode.AGGRESSIVE;
         ExtractionOutcome outcome = previewDraft
                 .map(preview -> new ExtractionOutcome(preview.draft(), preview.modelUsed(), true))
-                .orElseGet(() -> extractSafely(originText, basis, userId, messageId, fingerprintForLog));
+                .orElseGet(() -> extractSafely(originText, basis, userId, messageId, fingerprintForLog,
+                        allowSyncModelForNonHit));
         Map<String, Object> override = previewOverride(fragment.get());
         Draft draft = applyOverride(outcome.draft(), override);
         // 规则未命中时，只有模型/预览/人工修改真的产出了可用任务字段才落库
@@ -192,19 +225,25 @@ public TaskSkeletonService(TaskRepository taskRepository,
             parts.put("c_time", timeConfidence);
         }
         double confidenceValue = ConfidenceCalculator.calculate(parts, weights);
-        AutoScheduleMode mode = consentFacade.autoScheduleMode(userId);
 
         // P6：同一事件的新消息直接挂载到已有主任务下，补全缺失要素并刷新分流状态，不再新建重复任务
-        if (taskMergeService.tryMerge(userId, messageId, type, title, draft, confidenceValue, mode).isPresent()) {
+        Optional<Task> mergedTask = taskMergeService.tryMerge(
+                userId, messageId, type, title, draft, confidenceValue, mode);
+        if (mergedTask.isPresent()) {
+            Task merged = mergedTask.get();
+            maybeScheduleMergeOptimize(userId, merged, mode, llmReady);
+            if (merged.getStatus() == TaskStatus.CONFIRMED && merged.getAiOptimizeStatus() != AiOptimizeStatus.PENDING) {
+                eventPublisher.publishEvent(new TaskConfirmedEvent(userId, merged.getId()));
+            }
             return true;
         }
 
         java.util.Set<String> partsUsed = ConfidenceCalculator.presentParts(parts, weights);
         boolean hasTime = hasTime(draft);
         boolean preciseTime = hasTime && draft.timePrecision() != com.soothingtech.glean.task.extract.TimePrecision.RANGE;
+        // 仅识别到日期（DAY，无论是默认补成全天窗 00:00–23:59 还是默认截止 23:59）都缺少具体时刻，平衡模式下进收件箱核对
         boolean timeDefaulted = hasTime
-                && draft.timePrecision() == com.soothingtech.glean.task.extract.TimePrecision.DAY
-                && draft.deadline() != null;
+                && draft.timePrecision() == com.soothingtech.glean.task.extract.TimePrecision.DAY;
         boolean titleRecognized = draft.hasTitle() && !draft.degraded();
         boolean placeAmbiguous = draft.placeId() == null
                 && draft.placeMatch() != null
@@ -248,6 +287,27 @@ public TaskSkeletonService(TaskRepository taskRepository,
             task.setPlaceText(rawPlace.length() <= 120 ? rawPlace : rawPlace.substring(0, 120));
         }
 
+        // 三档模式联动：判定是否异步触发 InboxOptimizeSkill
+        // 仅当用户在采集页 AI 预览框里显式手动改写过标题时跳过自动覆盖；
+        // 若只是经「AI处理 → 提交采集」提交未手改的规则长标题，仍须触发精修 Skill（修复 B1 被 PREVIEW_REUSED 旁路）
+        boolean userEditedPreviewTitle = outcome.previewUsed()
+                && override.containsKey("title")
+                && !java.util.Objects.equals(textValue(override.get("title")), outcome.draft().title());
+        boolean profileEnabled = userProfileStore.read(userId).enabled();
+        InboxOptimizePolicy.AutoTriggerPlan optimizePlan = optimizePolicy.decideOnCreate(
+                mode, llmReady, userEditedPreviewTitle, task, draft, confidenceValue, decision,
+                originText, profileEnabled);
+        trace.put("autoOptimizePlan", optimizePlan.reason());
+        if (optimizePlan.shouldOptimize()) {
+            task.setAiOptimizeStatus(AiOptimizeStatus.PENDING);
+            // B1（平衡模式待入程标题精修）或全自动模式：先暂存 PENDING_CONFIRM，精修完成后再自动入程，
+            // 保证日程表写入的一定是精炼标题且不阻塞消费主流程
+            if ((optimizePlan.deferAutoConfirm() || optimizePlan.aggressiveReTriage())
+                    && task.getStatus() == TaskStatus.CONFIRMED) {
+                task.restoreStatus(TaskStatus.PENDING_CONFIRM);
+            }
+        }
+
         try {
             taskRepository.saveAndFlush(task);
         } catch (DataIntegrityViolationException e) {
@@ -259,21 +319,34 @@ public TaskSkeletonService(TaskRepository taskRepository,
         }
         // 自动入库（CONFIRMED）的任务必须能一键撤销：把 before 写成 CANDIDATE，
         // /tasks/{id}/undo 才能据此回滚（否则 CREATED 的 before 是空 Map，撤销会 409）
-        Map<String, Object> before = initialStatus == TaskStatus.CONFIRMED
+        Map<String, Object> before = task.getStatus() == TaskStatus.CONFIRMED
                 ? Map.of("status", TaskStatus.CANDIDATE.code())
                 : Map.of();
         revisionRepository.save(new TaskRevision(task.getId(), task.getVersion(), TaskRevision.ACTION_CREATED,
                 before, Map.of("title", task.getTitle(), "status", task.getStatus().code()),
                 "system:ingest"));
+
+        if (optimizePlan.shouldOptimize()) {
+            InboxOptimizeService.OptimizeMode optMode = optimizePlan.deferAutoConfirm()
+                    ? InboxOptimizeService.OptimizeMode.AUTO_DEFER_CONFIRM
+                    : (optimizePlan.aggressiveReTriage()
+                            ? InboxOptimizeService.OptimizeMode.AUTO_AGGRESSIVE
+                            : InboxOptimizeService.OptimizeMode.AUTO_INBOX_ONLY);
+            optimizeService.scheduleAfterCommit(userId, task.getId(), optMode, optimizePlan.reason());
+        } else if (task.getStatus() == TaskStatus.CONFIRMED) {
+            eventPublisher.publishEvent(new TaskConfirmedEvent(userId, task.getId()));
+        }
         return true;
     }
 
     /**
      * 抽取永不让任务丢失：识别不出、词典不可用、证据区间异常，一律降级。
-     * 只有"代码自身算错"（证据越界）会被记录成 degradedReason，仍然落库。
+     * 正常规则命中路径只跑本地规则引擎（不阻塞主消费线程），AI 精修交由三档策略异步调度；
+     * 仅在全自动模式处理规则初筛未命中消息时，同步调用一次模型判别是否为有效待办。
      */
     private ExtractionOutcome extractSafely(String originText, java.time.OffsetDateTime capturedAt,
-                               UUID userId, UUID messageId, String fingerprint) {
+                               UUID userId, UUID messageId, String fingerprint,
+                               boolean allowSyncModel) {
         Draft rule;
         try {
             rule = ruleExtractor.extract(originText, capturedAt, userId);
@@ -284,6 +357,10 @@ public TaskSkeletonService(TaskRepository taskRepository,
         } catch (RuntimeException e) {
             log.warn("抽取失败，降级落库 messageId={} fingerprint={}", messageId, fingerprint, e);
             return new ExtractionOutcome(Draft.degraded("EXTRACT_FAILED", Map.of()), false, false);
+        }
+
+        if (!allowSyncModel) {
+            return new ExtractionOutcome(rule, false, false);
         }
 
         ExtractionRequest modelRequest = new ExtractionRequest(
@@ -302,6 +379,39 @@ public TaskSkeletonService(TaskRepository taskRepository,
             // 模型不可用不能让任务丢失：退回规则结果
             log.warn("模型抽取失败，退回规则结果 messageId={} fingerprint={}", messageId, fingerprint, e);
             return new ExtractionOutcome(rule, false, false);
+        }
+    }
+
+    /** 多渠道合并挂载新消息后，若满足 B6（合并长文本）或全自动模式且尚未优化，异步触发融合精修 */
+    private void maybeScheduleMergeOptimize(UUID userId, Task target, AutoScheduleMode mode, boolean llmReady) {
+        if (!llmReady || mode == AutoScheduleMode.CONSERVATIVE
+                || target.getAiOptimizeStatus() != AiOptimizeStatus.NONE) {
+            return;
+        }
+        List<UUID> extraIds = mergedSourceRepository.findByTaskIdInOrderByMergedAtAsc(List.of(target.getId()))
+                .stream()
+                .map(TaskMergedSource::getMessageId)
+                .toList();
+        java.util.Set<UUID> allIds = new java.util.LinkedHashSet<>();
+        if (target.getSourceMessageId() != null) {
+            allIds.add(target.getSourceMessageId());
+        }
+        allIds.addAll(extraIds);
+        Map<UUID, MessageFragment> frags = messageQueryFacade.byIds(userId, allIds);
+        int totalChars = 0;
+        for (MessageFragment frag : frags.values()) {
+            if (frag != null && frag.text() != null) {
+                totalChars += frag.text().codePointCount(0, frag.text().length());
+            }
+        }
+        int mergedCount = Math.max(1, allIds.size());
+        if (optimizePolicy.shouldTriggerOnMerge(mode, llmReady, target, mergedCount, totalChars)) {
+            target.setAiOptimizeStatus(AiOptimizeStatus.PENDING);
+            taskRepository.saveAndFlush(target);
+            InboxOptimizeService.OptimizeMode optMode = mode == AutoScheduleMode.AGGRESSIVE
+                    ? InboxOptimizeService.OptimizeMode.AUTO_AGGRESSIVE
+                    : InboxOptimizeService.OptimizeMode.AUTO_INBOX_ONLY;
+            optimizeService.scheduleAfterCommit(userId, target.getId(), optMode, "B6_MERGED_LONG_TEXT");
         }
     }
 

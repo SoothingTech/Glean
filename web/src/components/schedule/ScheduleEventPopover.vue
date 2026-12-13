@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { PlanItem, TaskDetailFull } from '@/types/api'
+import type {
+  MoveFeedbackSource,
+  PlanItem,
+  TaskDetailFull,
+} from '@/types/api'
 import { copyToClipboard } from '@/utils/format'
 import { highlightSourceText } from '@/utils/inboxLabels'
 import {
@@ -20,8 +24,8 @@ import {
 } from '@/utils/scheduleDates'
 import {
   extractScheduleKeyFields,
-  formatScheduleReason,
   formatTaskSourceLine,
+  getAiPlanReason,
   getCategoryPalette,
   type DeadlineMarker,
 } from '@/utils/scheduleMeta'
@@ -53,10 +57,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  move: [plan: PlanItem, startIso: string, endIso: string]
+  move: [plan: PlanItem, startIso: string, endIso: string, feedbackSource: MoveFeedbackSource]
   done: [target: PopoverTaskActionTarget]
   replanSingle: [plan: PlanItem]
-  scheduleUnplanned: []
+  goArrange: []
   reopen: [target: PopoverTaskActionTarget]
   remove: [target: PopoverTaskActionTarget]
 }>()
@@ -73,14 +77,22 @@ const popTop = ref(80)
 const popLeft = ref(80)
 const positioned = ref(false)
 
-const isVisible = computed(() => Boolean((props.plan || props.deadlineItem) && props.anchorRect))
+const isVisible = computed(() =>
+  Boolean((props.plan || props.deadlineItem) && props.anchorRect),
+)
 const isPureDeadline = computed(() => !props.plan && Boolean(props.deadlineItem))
-const activeTaskId = computed(() => props.plan?.taskId ?? props.deadlineItem?.taskId ?? '')
+const activeTaskId = computed(
+  () => props.plan?.taskId ?? props.deadlineItem?.taskId ?? '',
+)
 
 const palette = computed(() =>
   getCategoryPalette(
-    props.plan?.taskType ?? props.deadlineItem?.taskType ?? props.taskDetail?.type,
-    props.plan?.taskTypeLabel ?? props.deadlineItem?.taskTypeLabel ?? props.taskDetail?.typeLabel,
+    props.plan?.taskType ??
+      props.deadlineItem?.taskType ??
+      props.taskDetail?.type,
+    props.plan?.taskTypeLabel ??
+      props.deadlineItem?.taskTypeLabel ??
+      props.taskDetail?.typeLabel,
   ),
 )
 
@@ -110,7 +122,11 @@ const displayTitle = computed(
 )
 
 const effectiveDeadline = computed(
-  () => props.plan?.deadline ?? props.deadlineItem?.deadlineIso ?? props.taskDetail?.deadline ?? null,
+  () =>
+    props.plan?.deadline ??
+    props.deadlineItem?.deadlineIso ??
+    props.taskDetail?.deadline ??
+    null,
 )
 const effectivePlace = computed(
   () =>
@@ -136,7 +152,8 @@ const highlightedSegments = computed(() =>
   ),
 )
 const keyFields = computed(() => extractScheduleKeyFields(sourceText.value, effectivePlace.value))
-const aiReason = computed(() => (props.plan ? formatScheduleReason(props.plan.reason) : ''))
+/** 仅当 scheduleSource === 'AI' 且 aiPlanReason 非空时渲染绿色 AI 排程说明；RULE/MANUAL 彻底隐藏 */
+const aiReason = computed(() => (props.plan ? getAiPlanReason(props.plan) : ''))
 const dateRangeText = computed(() =>
   props.plan ? formatFullDateRange(props.plan.start, props.plan.end) : '',
 )
@@ -257,7 +274,7 @@ function quickShift(deltaMinutes: number, shiftDays = 0) {
     )
   }
   const nextEnd = new Date(nextStart.getTime() + durationMs)
-  emit('move', props.plan, toOffsetIso(nextStart), toOffsetIso(nextEnd))
+  emit('move', props.plan, toOffsetIso(nextStart), toOffsetIso(nextEnd), 'QUICK_NUDGE')
 }
 
 function applyCustomTime() {
@@ -287,7 +304,13 @@ function applyCustomTime() {
     editError.value = '改期时间需在 06:00–23:30 之间'
     return
   }
-  emit('move', props.plan, toOffsetIso(nextStart), toOffsetIso(nextEnd))
+  const origStart = new Date(props.plan.start)
+  const origEnd = new Date(props.plan.end)
+  const origDurMin = Math.round((origEnd.getTime() - origStart.getTime()) / 60_000)
+  const startUnchanged = Math.abs(nextStart.getTime() - origStart.getTime()) < 60_000
+  const feedbackSource: MoveFeedbackSource =
+    startUnchanged && Math.abs(durMin - origDurMin) >= 5 ? 'RESIZE_DURATION' : 'QUICK_NUDGE'
+  emit('move', props.plan, toOffsetIso(nextStart), toOffsetIso(nextEnd), feedbackSource)
   customEditOpen.value = false
 }
 
@@ -426,8 +449,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <!-- 分区 2：AI 排程说明（仅已排程日程展示；纯截止事项不展示冗余说明框） -->
-          <section v-if="!isPureDeadline" class="ev-pop__reason">
+          <!-- 分区 2：AI 排程说明（仅当 scheduleSource === 'AI' 且 aiPlanReason 非空时展示；规则与手动彻底隐藏） -->
+          <section v-if="aiReason" class="ev-pop__reason">
             <div class="ev-pop__section-label">
               <svg class="ev-pop__spark" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M10 2.5l1.6 4.4L16 8.5l-4.4 1.6L10 14.5l-1.6-4.4L4 8.5l4.4-1.6L10 2.5z" />
@@ -531,7 +554,7 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
-        <!-- 分区 4：快捷操作栏 -->
+        <!-- 分区 4：快捷操作栏（单条突发顺延留在详情页，纯截止事项统一跳转「日程安排」） -->
         <footer class="ev-pop__foot">
           <div class="ev-pop__foot-main">
             <el-button
@@ -544,7 +567,7 @@ onBeforeUnmount(() => {
             </el-button>
             <el-tooltip
               v-if="plan"
-              content="将该日程自动安排到下一个空闲时段"
+              content="按当前排程设定将此条顺延至下一个空闲时段"
               placement="top"
               :show-after="300"
             >
@@ -553,21 +576,21 @@ onBeforeUnmount(() => {
                 :loading="actionBusy"
                 @click="emit('replanSingle', plan)"
               >
-                重新排程
+                顺延重排
               </el-button>
             </el-tooltip>
             <el-tooltip
               v-else
-              content="为待排截止事项自动安排空闲时段"
+              content="前往「日程安排」工作台为待排事项规划时间"
               placement="top"
               :show-after="300"
             >
               <el-button
                 size="small"
-                :loading="actionBusy"
-                @click="emit('scheduleUnplanned')"
+                :disabled="actionBusy"
+                @click="emit('goArrange')"
               >
-                自动排程
+                前往日程安排 →
               </el-button>
             </el-tooltip>
             <el-tooltip content="移出当前日程，退回待办收件箱重新确认" placement="top" :show-after="300">
@@ -651,6 +674,30 @@ onBeforeUnmount(() => {
   background: #fffbeb;
   border-color: #f2d590;
   color: #b45309;
+}
+
+.ev-pop__cat--ai {
+  background: var(--pine, #1b6b5a);
+  border-color: var(--pine, #1b6b5a);
+  color: #ffffff;
+}
+
+.ev-pop__preview-diff {
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--surface, #f8fafb);
+  border: 1px dashed var(--line-strong, #d5dfdc);
+}
+
+.ev-pop__foot--preview {
+  justify-content: center;
+}
+
+.ev-pop__preview-hint {
+  font-size: 11.5px;
+  color: var(--muted, #64748b);
 }
 
 .ev-pop__cat-dot {

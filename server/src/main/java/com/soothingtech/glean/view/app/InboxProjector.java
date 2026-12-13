@@ -156,7 +156,10 @@ public class InboxProjector {
                 conflicts,
                 suggestions,
                 mergedCount,
-                mergedSources);
+                mergedSources,
+                task.aiOptimizeStatus() == null ? "NONE" : task.aiOptimizeStatus(),
+                task.aiOptimizeReason(),
+                task.canRestoreOriginal());
     }
 
     /** 仅对有时间区间的日程（windowStart 非空，非纯 deadline 截止任务）做冲突检测 */
@@ -259,7 +262,7 @@ public class InboxProjector {
             result.add("TIME_MISSING");
         } else if ("RANGE".equalsIgnoreCase(precision)) {
             result.add("TIME_VAGUE");
-        } else if ("DAY".equalsIgnoreCase(precision) && task.deadline() != null) {
+        } else if ("DAY".equalsIgnoreCase(precision)) {
             result.add("TIME_DEFAULTED");
         }
 

@@ -1,8 +1,11 @@
 package com.soothingtech.glean.plan.facade.impl;
 
 import com.soothingtech.glean.common.Times;
+import com.soothingtech.glean.plan.app.FreeSlotCalculator;
+import com.soothingtech.glean.plan.app.SchedulePreferenceService;
 import com.soothingtech.glean.plan.domain.Plan;
 import com.soothingtech.glean.plan.domain.PlanRepository;
+import com.soothingtech.glean.plan.domain.SchedulePreference;
 import com.soothingtech.glean.plan.facade.PlanConflictView;
 import com.soothingtech.glean.plan.facade.PlanQueryFacade;
 import com.soothingtech.glean.plan.facade.PlanTimeView;
@@ -29,21 +32,25 @@ import java.util.UUID;
 @Service
 public class PlanQueryFacadeImpl implements PlanQueryFacade {
 
-    private static final LocalTime DAY_START = LocalTime.of(9, 0);
-    private static final LocalTime DAY_END = LocalTime.of(21, 0);
     private static final Duration MIN_DURATION = Duration.ofMinutes(30);
     private static final Duration MAX_DURATION = Duration.ofHours(4);
-    private static final int STEP_MINUTES = 15;
     private static final int SEARCH_DAYS = 3;
     private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter MM_DD = DateTimeFormatter.ofPattern("MM-dd");
 
     private final PlanRepository planRepository;
     private final TaskQueryFacade taskQueryFacade;
+    private final SchedulePreferenceService preferenceService;
+    private final FreeSlotCalculator freeSlotCalculator;
 
-    public PlanQueryFacadeImpl(PlanRepository planRepository, TaskQueryFacade taskQueryFacade) {
+    public PlanQueryFacadeImpl(PlanRepository planRepository,
+                               TaskQueryFacade taskQueryFacade,
+                               SchedulePreferenceService preferenceService,
+                               FreeSlotCalculator freeSlotCalculator) {
         this.planRepository = planRepository;
         this.taskQueryFacade = taskQueryFacade;
+        this.preferenceService = preferenceService;
+        this.freeSlotCalculator = freeSlotCalculator;
     }
 
     @Override
@@ -97,9 +104,11 @@ public class PlanQueryFacadeImpl implements PlanQueryFacade {
             duration = MAX_DURATION;
         }
 
+        SchedulePreference pref = preferenceService.loadEffective(userId);
+        int stepMinutes = pref.slotAlignMinutes();
         LocalDate baseDay = startZoned.toLocalDate();
-        OffsetDateTime rangeFrom = atTime(baseDay, DAY_START);
-        OffsetDateTime rangeTo = atTime(baseDay.plusDays(SEARCH_DAYS), DAY_END);
+        OffsetDateTime rangeFrom = atTime(baseDay, LocalTime.MIN);
+        OffsetDateTime rangeTo = atTime(baseDay.plusDays(SEARCH_DAYS + 1L), LocalTime.MIN);
 
         List<Interval> busy = new ArrayList<>();
         for (Plan plan : planRepository
@@ -118,24 +127,29 @@ public class PlanQueryFacadeImpl implements PlanQueryFacade {
         List<SuggestedSlotView> suggestions = new ArrayList<>(maxSuggestions);
         for (int dayOffset = 0; dayOffset < SEARCH_DAYS && suggestions.size() < maxSuggestions; dayOffset++) {
             LocalDate day = baseDay.plusDays(dayOffset);
-            OffsetDateTime workStart = atTime(day, DAY_START);
-            OffsetDateTime workEnd = atTime(day, DAY_END);
-            OffsetDateTime cursor = dayOffset == 0 && earliest.isAfter(workStart)
-                    ? ceilToStep(earliest)
-                    : workStart;
+            List<FreeSlotCalculator.TimeInterval> bands = freeSlotCalculator.buildDailyActiveBands(day, true, pref);
+            for (FreeSlotCalculator.TimeInterval band : bands) {
+                if (suggestions.size() >= maxSuggestions) {
+                    break;
+                }
+                OffsetDateTime workStart = band.start();
+                OffsetDateTime workEnd = band.end();
+                OffsetDateTime cursor = dayOffset == 0 && earliest.isAfter(workStart)
+                        ? ceilToStep(earliest, stepMinutes)
+                        : workStart;
 
-            while (!cursor.plus(duration).isAfter(workEnd) && suggestions.size() < maxSuggestions) {
-                OffsetDateTime slotEnd = cursor.plus(duration);
-                Interval blocker = firstOverlap(cursor, slotEnd, busy);
-                if (blocker == null) {
-                    suggestions.add(new SuggestedSlotView(
-                            cursor,
-                            slotEnd,
-                            formatLabel(cursor, slotEnd, today)));
-                    // 下一个推荐至少错开一段，避免给出紧挨着重复感太强的切片
-                    cursor = ceilToStep(slotEnd);
-                } else {
-                    cursor = ceilToStep(blocker.end());
+                while (!cursor.plus(duration).isAfter(workEnd) && suggestions.size() < maxSuggestions) {
+                    OffsetDateTime slotEnd = cursor.plus(duration);
+                    Interval blocker = firstOverlap(cursor, slotEnd, busy);
+                    if (blocker == null) {
+                        suggestions.add(new SuggestedSlotView(
+                                cursor,
+                                slotEnd,
+                                formatLabel(cursor, slotEnd, today)));
+                        cursor = ceilToStep(slotEnd, stepMinutes);
+                    } else {
+                        cursor = ceilToStep(blocker.end(), stepMinutes);
+                    }
                 }
             }
         }
@@ -191,14 +205,15 @@ public class PlanQueryFacadeImpl implements PlanQueryFacade {
         return Times.of(LocalDateTime.of(day, time).atZone(Times.ZONE).toOffsetDateTime());
     }
 
-    private static OffsetDateTime ceilToStep(OffsetDateTime time) {
+    private static OffsetDateTime ceilToStep(OffsetDateTime time, int stepMinutes) {
+        int step = stepMinutes <= 5 ? 5 : 15;
         OffsetDateTime truncated = time.truncatedTo(ChronoUnit.MINUTES);
         int minute = truncated.getMinute();
-        int rem = minute % STEP_MINUTES;
+        int rem = minute % step;
         if (rem == 0) {
             return truncated;
         }
-        return truncated.plusMinutes(STEP_MINUTES - rem);
+        return truncated.plusMinutes(step - rem);
     }
 
     private static String formatLabel(OffsetDateTime start, OffsetDateTime end, LocalDate today) {

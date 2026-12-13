@@ -38,6 +38,9 @@ public record InboxItemView(
         List<PlanConflictView> conflicts,
         List<SuggestedSlotView> suggestedSlots,
         int mergedCount,
-        List<InboxMergedSourceView> mergedSources
+        List<InboxMergedSourceView> mergedSources,
+        String aiOptimizeStatus,
+        String aiOptimizeReason,
+        boolean canRestoreOriginal
 ) {
 }

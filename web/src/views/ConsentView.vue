@@ -14,6 +14,7 @@ import {
   fetchUserProfile,
   saveUserProfile,
 } from '@/api/profile'
+import { fetchScheduleHabits, refreshScheduleHabits } from '@/api/plans'
 import { notifyError } from '@/api/http'
 import { useFilteredAudit } from '@/composables/useFilteredAudit'
 import { CONSENT_LEVEL_LABELS } from '@/constants/enums'
@@ -31,7 +32,9 @@ import type {
   LlmConfigUpdate,
   LlmConfigView,
   LlmTestResult,
+  ScheduleHabitOverview,
   UserProfileCategory,
+  UserProfileSource,
   UserProfileView,
 } from '@/types/api'
 
@@ -40,6 +43,8 @@ const autoSchedule = useAutoScheduleStore()
 const route = useRoute()
 const autoScheduleCardRef = ref<HTMLElement | null>(null)
 const highlightAutoCard = ref(false)
+const llmCardRef = ref<HTMLElement | null>(null)
+const highlightLlmCard = ref(false)
 
 const levels: Array<{ code: ConsentLevel; order: number; name: string; desc: string }> = [
   { code: 'L0', order: 0, name: '关闭', desc: '不采集任何来源，已有任务保留' },
@@ -86,6 +91,7 @@ const PROFILE_CATEGORIES = [
   { code: 'PLACE', name: '地点' },
   { code: 'SCHEDULE', name: '日程' },
   { code: 'PREFERENCE', name: '偏好' },
+  { code: 'SCHEDULE_HABIT', name: '排程习惯' },
   { code: 'OTHER', name: '其他' },
 ] as const
 
@@ -93,6 +99,9 @@ interface ProfileDraftEntry {
   id: string
   category: UserProfileCategory
   content: string
+  source: UserProfileSource
+  locked: boolean
+  originalContent: string
 }
 
 const selected = ref<ConsentLevel>('L1')
@@ -125,6 +134,8 @@ const llm = reactive({
 const profileLoading = ref(true)
 const profileSaving = ref(false)
 const profileClearing = ref(false)
+const habitRefreshing = ref(false)
+const habitOverview = ref<ScheduleHabitOverview | null>(null)
 const profileView = ref<UserProfileView | null>(null)
 const profile = reactive({
   enabled: false,
@@ -160,6 +171,7 @@ const {
     'llm.config.delete',
     'profile.update',
     'profile.delete',
+    'profile.schedule_habit.learned',
   ],
   10,
 )
@@ -244,7 +256,7 @@ async function saveLlm() {
   try {
     applyLlmView(await saveLlmConfig(llmPayload()))
     ElMessage.success('大模型配置已保存到本机')
-    await loadConsentAudit(true)
+    await Promise.all([loadConsentAudit(true), loadHabitOverview()])
     if (!llm.enabled) {
       // 关闭大模型时信息库不生效，回读一次让开关状态与实际一致
       await loadProfile()
@@ -291,7 +303,7 @@ async function clearLlm() {
   try {
     applyLlmView(await deleteLlmConfig())
     ElMessage.success('已清除本机大模型配置')
-    await Promise.all([loadConsentAudit(true), loadProfile()])
+    await Promise.all([loadConsentAudit(true), loadProfile(), loadHabitOverview()])
   } catch (error) {
     notifyError(error)
   } finally {
@@ -306,6 +318,9 @@ function applyProfileView(view: UserProfileView) {
     id: entry.id || crypto.randomUUID(),
     category: entry.category || 'OTHER',
     content: entry.content || '',
+    source: entry.source === 'AI_LEARNED' ? 'AI_LEARNED' : 'MANUAL',
+    locked: Boolean(entry.locked),
+    originalContent: entry.content || '',
   }))
 }
 
@@ -314,11 +329,53 @@ function addProfileEntry() {
     id: crypto.randomUUID(),
     category: 'PLACE',
     content: '',
+    source: 'MANUAL',
+    locked: false,
+    originalContent: '',
   })
+}
+
+function toggleLockProfileEntry(entry: ProfileDraftEntry) {
+  entry.locked = !entry.locked
+}
+
+function onProfileContentChange(entry: ProfileDraftEntry) {
+  // 用户修改 AI 自动学习的习惯时自动加锁，防止后续自动总结覆盖人工纠偏
+  if (entry.source === 'AI_LEARNED' && entry.content.trim() !== entry.originalContent.trim()) {
+    entry.locked = true
+  }
 }
 
 function removeProfileEntry(index: number) {
   profile.entries.splice(index, 1)
+}
+
+async function loadHabitOverview() {
+  try {
+    habitOverview.value = await fetchScheduleHabits()
+  } catch {
+    // 排程习惯摘要拉取失败不阻塞权限页
+  }
+}
+
+async function refreshHabits() {
+  if (habitRefreshing.value || !llmReady.value) return
+  habitRefreshing.value = true
+  try {
+    const res = await refreshScheduleHabits()
+    if (res.skippedByUserDisabled) {
+      ElMessage.info(res.summary || '用户信息库已关闭，未写入新的排程习惯')
+    } else if (res.updated) {
+      ElMessage.success(res.summary || `已提炼 ${res.learnedCount} 条排程习惯`)
+    } else {
+      ElMessage.info(res.summary || '当前排程习惯样本不足，请先正常使用改期/完成功能')
+    }
+    await Promise.all([loadProfile(), loadHabitOverview(), loadConsentAudit(true)])
+  } catch (error) {
+    notifyError(error)
+  } finally {
+    habitRefreshing.value = false
+  }
 }
 
 async function loadProfile() {
@@ -355,6 +412,8 @@ async function saveProfile() {
           id: entry.id,
           category: entry.category,
           content: entry.content,
+          source: entry.source,
+          locked: entry.locked,
         })),
       }),
     )
@@ -564,6 +623,9 @@ function formatAuditTitle(item: AuditItem): string {
   if (item.action === 'profile.delete') {
     return '清除本机用户信息库'
   }
+  if (item.action === 'profile.schedule_habit.learned') {
+    return 'AI 自动学习排程习惯'
+  }
   if (item.action === 'consent.auto_schedule') {
     const from = autoModeName(item.payload?.fromMode)
     const to = autoModeName(item.payload?.toMode)
@@ -581,6 +643,11 @@ function formatAuditTitle(item: AuditItem): string {
 }
 
 function formatAuditDetail(item: AuditItem): string {
+  if (item.action === 'profile.schedule_habit.learned') {
+    const learned = Number(item.payload?.learnedCount ?? 0)
+    const locked = Number(item.payload?.lockedCount ?? 0)
+    return `提炼 ${learned} 条习惯${locked > 0 ? ` · 保留 ${locked} 条已锁定` : ''}`
+  }
   if (item.action === 'profile.update' || item.action === 'profile.delete') {
     const count = Number(item.payload?.entryCount ?? 0)
     return `${count} 条信息 · ${item.payload?.enabled === true ? '已启用' : '已关闭'}`
@@ -607,6 +674,26 @@ function formatAuditDetail(item: AuditItem): string {
   return parts.join(' · ')
 }
 
+function scrollToHashCard(hash: string) {
+  if (hash === '#auto-schedule') {
+    void nextTick(() => {
+      autoScheduleCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      highlightAutoCard.value = true
+      window.setTimeout(() => {
+        highlightAutoCard.value = false
+      }, 2400)
+    })
+  } else if (hash === '#llm-config') {
+    void nextTick(() => {
+      llmCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      highlightLlmCard.value = true
+      window.setTimeout(() => {
+        highlightLlmCard.value = false
+      }, 2400)
+    })
+  }
+}
+
 watch(
   () => route.query.target,
   (target) => {
@@ -614,18 +701,20 @@ watch(
   },
 )
 
+watch(
+  () => route.hash,
+  (hash) => {
+    if (hash) scrollToHashCard(hash)
+  },
+)
+
 onMounted(async () => {
   if (route.query.target) {
     triggerTargetHighlight(route.query.target)
   }
-  await Promise.all([load(), loadConsentAudit(true), loadLlm(), loadProfile()])
-  if (route.hash === '#auto-schedule') {
-    await nextTick()
-    autoScheduleCardRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    highlightAutoCard.value = true
-    window.setTimeout(() => {
-      highlightAutoCard.value = false
-    }, 2400)
+  await Promise.all([load(), loadConsentAudit(true), loadLlm(), loadProfile(), loadHabitOverview()])
+  if (route.hash) {
+    scrollToHashCard(route.hash)
   }
 })
 
@@ -760,6 +849,7 @@ onBeforeUnmount(() => {
             <span v-if="item.recommended" class="auto-mode-card__rec">推荐</span>
           </div>
           <p class="auto-mode-card__desc">{{ item.desc }}</p>
+          <p class="auto-mode-card__ai">{{ item.aiPolicyHint }}</p>
         </button>
       </div>
 
@@ -776,7 +866,12 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 大模型管理：配置保存在本机，API Key 不写库 -->
-    <div class="g-card">
+    <div
+      id="llm-config"
+      ref="llmCardRef"
+      class="g-card"
+      :class="{ 'is-highlight-card': highlightLlmCard }"
+    >
       <div class="g-card__head">
         <div>
           <h2 class="g-card__title">大模型管理</h2>
@@ -936,7 +1031,7 @@ onBeforeUnmount(() => {
         <div>
           <h2 class="g-card__title">用户信息库</h2>
           <p class="g-card__sub">
-            保存身份、常用地点、日程与偏好。仅在启用大模型后作为补全参考；启用后这些信息会随待抽取文本发送给所选供应商；模型不确定时不会补全。
+            保存身份、常用地点、日程偏好与「排程习惯」。仅在启用大模型后生效；AI 智能排程会根据你的改期/调时长行为自主总结排程习惯并标注「AI 自动学习」，你可随时锁定、编辑、删除或关闭总开关。
           </p>
         </div>
         <span
@@ -965,11 +1060,30 @@ onBeforeUnmount(() => {
         />
       </div>
 
+      <div v-if="llmReady && habitOverview" class="habit-meta-bar">
+        <span>
+          排程习惯学习：已采集
+          <strong class="mono">{{ habitOverview.stats.totalFeedbackCount }}</strong>
+          条改期/完成样本（待提炼
+          <span class="mono"
+            >{{ habitOverview.stats.unsummarizedCount }}/{{ habitOverview.triggerThreshold }}</span
+          >）
+        </span>
+        <span class="habit-meta-bar__tip">
+          锁定后的习惯不会被 AI 自动覆写，修改 AI 习惯后会自动锁定
+        </span>
+      </div>
+
       <div v-if="profile.entries.length" class="profile-list">
-        <div v-for="(entry, index) in profile.entries" :key="entry.id" class="profile-row">
+        <div
+          v-for="(entry, index) in profile.entries"
+          :key="entry.id"
+          class="profile-row"
+          :class="{ 'is-ai-learned': entry.source === 'AI_LEARNED' }"
+        >
           <el-select
             v-model="entry.category"
-            style="width: 110px"
+            style="width: 112px"
             :disabled="!llmReady || profileLoading || profileSaving"
           >
             <el-option
@@ -979,21 +1093,53 @@ onBeforeUnmount(() => {
               :value="item.code"
             />
           </el-select>
-          <el-input
-            v-model="entry.content"
-            maxlength="500"
-            show-word-limit
-            placeholder="例如：常用取件点是南门菜鸟驿站"
-            :disabled="!llmReady || profileLoading || profileSaving"
-          />
-          <el-button
-            text
-            type="danger"
-            :disabled="!llmReady || profileLoading || profileSaving"
-            @click="removeProfileEntry(index)"
-          >
-            删除
-          </el-button>
+          <div class="profile-row__input-wrap">
+            <el-input
+              v-model="entry.content"
+              maxlength="500"
+              show-word-limit
+              :placeholder="
+                entry.category === 'SCHEDULE_HABIT'
+                  ? '例如：17:30-19:00 晚饭时段不排任务'
+                  : '例如：常用取件点是南门菜鸟驿站'
+              "
+              :disabled="!llmReady || profileLoading || profileSaving"
+              @input="onProfileContentChange(entry)"
+            />
+            <span v-if="entry.source === 'AI_LEARNED'" class="ai-learned-pill">
+              AI 自动学习
+            </span>
+          </div>
+          <div class="profile-row__ops">
+            <el-tooltip
+              v-if="entry.category === 'SCHEDULE_HABIT' || entry.source === 'AI_LEARNED'"
+              :content="
+                entry.locked
+                  ? '已锁定：后续 AI 刷新习惯不会覆盖此条，点击可解锁'
+                  : '点击锁定，防止后续 AI 自动刷新覆写此条习惯'
+              "
+              placement="top"
+              :show-after="250"
+            >
+              <button
+                type="button"
+                class="lock-btn"
+                :class="{ 'is-locked': entry.locked }"
+                :disabled="!llmReady || profileLoading || profileSaving"
+                @click="toggleLockProfileEntry(entry)"
+              >
+                {{ entry.locked ? '已锁定' : '锁定' }}
+              </button>
+            </el-tooltip>
+            <el-button
+              text
+              type="danger"
+              :disabled="!llmReady || profileLoading || profileSaving"
+              @click="removeProfileEntry(index)"
+            >
+              删除
+            </el-button>
+          </div>
         </div>
       </div>
       <el-empty v-else description="还没有信息，添加一条吧" :image-size="60" />
@@ -1004,6 +1150,13 @@ onBeforeUnmount(() => {
           @click="addProfileEntry"
         >
           添加一条
+        </el-button>
+        <el-button
+          :loading="habitRefreshing"
+          :disabled="!llmReady || profileLoading || profileSaving"
+          @click="refreshHabits"
+        >
+          刷新排程习惯
         </el-button>
         <el-button
           type="primary"
@@ -1225,6 +1378,13 @@ onBeforeUnmount(() => {
   color: var(--ink-soft, #475569);
 }
 
+.auto-mode-card__ai {
+  margin: 6px 0 0 21px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--subtle, #94a3b8);
+}
+
 .llm-test-result {
   margin-top: 12px;
   padding: 10px 12px;
@@ -1241,16 +1401,92 @@ onBeforeUnmount(() => {
   color: var(--pine, #1b6b5a);
 }
 
+.habit-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--pine-soft, #edf6f3);
+  border: 1px solid var(--pine-border, #cbe5dc);
+  font-size: 12px;
+  color: var(--pine-deep, #145346);
+}
+
+.habit-meta-bar__tip {
+  color: var(--muted, #64748b);
+  font-size: 11.5px;
+}
+
 .profile-list {
   margin-top: 12px;
 }
 
 .profile-row {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr) auto;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;
+}
+
+.profile-row__input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-learned-pill {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--pine-soft, #edf6f3);
+  border: 1px solid var(--pine-border, #cbe5dc);
+  color: var(--pine, #1b6b5a);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.profile-row__ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lock-btn {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong, #d5dfdc);
+  background: var(--paper, #ffffff);
+  color: var(--ink-soft, #475569);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.lock-btn:hover:not(:disabled) {
+  border-color: var(--pine-border, #cbe5dc);
+  color: var(--pine, #1b6b5a);
+}
+
+.lock-btn.is-locked {
+  border-color: var(--pine, #1b6b5a);
+  background: var(--pine-soft, #edf6f3);
+  color: var(--pine, #1b6b5a);
+  font-weight: 600;
+}
+
+.lock-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 @media (max-width: 700px) {

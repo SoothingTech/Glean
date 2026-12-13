@@ -78,6 +78,7 @@ onMounted(() => {
             <span v-if="item.recommended" class="rule-option__rec">推荐</span>
           </div>
           <p class="rule-option__desc">{{ item.desc }}</p>
+          <p class="rule-option__ai">{{ item.aiPolicyHint }}</p>
         </button>
       </div>
 
@@ -220,6 +221,13 @@ onMounted(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--ink-soft, #475569);
+}
+
+.rule-option__ai {
+  margin: 4px 0 0 19px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--subtle, #94a3b8);
 }
 
 .rule-panel__foot {

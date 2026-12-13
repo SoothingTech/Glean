@@ -17,4 +17,12 @@ public interface TaskStatusFacade {
      * @return 实际迁移的条数
      */
     int markScheduled(UUID userId, Collection<UUID> taskIds);
+
+    /**
+     * AI 排程撤回用：把原本处于 {@code CONFIRMED}、被 AI 首次排入的 {@code SCHEDULED} 任务受控恢复为 {@code CONFIRMED}。
+     * 已终态或已撤回收件箱的任务一律跳过。
+     */
+    default int restoreConfirmed(UUID userId, Collection<UUID> taskIds) {
+        return 0;
+    }
 }

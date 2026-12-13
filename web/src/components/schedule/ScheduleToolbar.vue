@@ -6,7 +6,6 @@ defineProps<{
   period: PeriodHeaderText
   summaryText?: string
   loading: boolean
-  busy: boolean
   exporting: boolean
   pendingReminderCount: number
   reminderOpen: boolean
@@ -19,7 +18,6 @@ const emit = defineEmits<{
   today: []
   next: []
   refresh: []
-  replan: []
   exportPng: []
   exportPdf: []
   exportIcs: []
@@ -160,16 +158,6 @@ const VIEW_MODES: Array<{ value: ScheduleViewMode; label: string }> = [
           </el-dropdown-menu>
         </template>
       </el-dropdown>
-
-      <el-button
-        size="small"
-        type="primary"
-        class="sched-action-btn sched-action-btn--primary"
-        :loading="busy"
-        @click="emit('replan')"
-      >
-        重新排程
-      </el-button>
     </div>
   </header>
 </template>

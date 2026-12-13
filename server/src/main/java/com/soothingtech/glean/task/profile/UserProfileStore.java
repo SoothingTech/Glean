@@ -20,23 +20,27 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 用户信息库的本机存储：{@code data/profile/<userId>.json}。
  *
- * <p>这里只存用户主动填写的自然语言事实/偏好，不存密码、Token 等凭据。
- * 文件不进入数据库，目录已在 .gitignore 中；读取失败时返回空库，不影响抽取链路。
+ * <p>这里只存用户主动填写的自然语言事实/偏好，以及 AI 自动提炼且可由用户锁定/编辑/删除的排程习惯，
+ * 不存密码、Token 等凭据。文件不进入数据库，目录已在 .gitignore 中；读取失败时返回空库。
  */
 @Component
 public class UserProfileStore {
 
     private static final Logger log = LoggerFactory.getLogger(UserProfileStore.class);
-    public static final int MAX_ENTRIES = 30;
+    public static final int MAX_ENTRIES = 40;
+    public static final int MAX_AI_LEARNED_HABITS = 8;
     public static final int MAX_CONTENT_LENGTH = 500;
     private static final int MAX_PROMPT_CONTEXT_CHARS = 2000;
     private static final int MAX_PROMPT_LINE_CHARS = 300;
@@ -84,20 +88,29 @@ public class UserProfileStore {
                         continue;
                     }
                     String id = node.path("id").asString("");
+                    String source = UserProfileEntry.normalizeSource(node.path("source").asString(""));
+                    boolean locked = node.path("locked").asBoolean(false);
                     entries.add(new UserProfileEntry(
                             id.isBlank() ? UUID.randomUUID().toString() : id,
                             UserProfileEntry.normalizeCategory(node.path("category").asString("")),
                             content,
-                            parseTime(node.path("updatedAt").asString(""))));
+                            parseTime(node.path("updatedAt").asString("")),
+                            source,
+                            locked));
                     if (entries.size() >= MAX_ENTRIES) {
                         break;
                     }
                 }
             }
+            boolean enabled = root.path("enabled").asBoolean(false);
+            boolean userDisabled = root.has("userDisabled")
+                    ? root.path("userDisabled").asBoolean(false)
+                    : (!enabled && !entries.isEmpty());
             ProfileData data = new ProfileData(
-                    root.path("enabled").asBoolean(false),
+                    enabled,
                     List.copyOf(entries),
-                    parseTime(root.path("updatedAt").asString("")));
+                    parseTime(root.path("updatedAt").asString("")),
+                    userDisabled);
             cache.put(key, data);
             return data;
         } catch (RuntimeException | IOException e) {
@@ -108,19 +121,26 @@ public class UserProfileStore {
     }
 
     public ProfileData save(UUID userId, boolean enabled, List<UserProfileEntry> entries) {
+        return save(userId, enabled, entries, !enabled);
+    }
+
+    public ProfileData save(UUID userId, boolean enabled, List<UserProfileEntry> entries, boolean userDisabled) {
         if (!localEnabled) {
             throw new BizException(ErrorCodes.BAD_REQUEST, 400, "当前环境已禁用本机用户信息库");
         }
         OffsetDateTime now = OffsetDateTime.now(Times.ZONE);
         ObjectNode root = objectMapper.createObjectNode();
-        root.put("version", 1);
+        root.put("version", 2);
         root.put("enabled", enabled);
+        root.put("userDisabled", userDisabled);
         ArrayNode array = root.putArray("entries");
         for (UserProfileEntry entry : entries) {
             ObjectNode node = array.addObject();
             node.put("id", entry.id());
             node.put("category", UserProfileEntry.normalizeCategory(entry.category()));
             node.put("content", entry.content());
+            node.put("source", UserProfileEntry.normalizeSource(entry.source()));
+            node.put("locked", entry.locked());
             node.put("updatedAt", (entry.updatedAt() == null ? now : entry.updatedAt()).toString());
         }
         root.put("updatedAt", now.toString());
@@ -140,9 +160,77 @@ public class UserProfileStore {
             throw new BizException(ErrorCodes.INTERNAL_ERROR, 500, "保存本机用户信息库失败");
         }
 
-        ProfileData saved = new ProfileData(enabled, List.copyOf(entries), now);
+        ProfileData saved = new ProfileData(enabled, List.copyOf(entries), now, userDisabled);
         cache.put(cacheKey(userId), saved);
         return saved;
+    }
+
+    /**
+     * 更新 AI 自动学习生成的排程习惯条目：
+     * <ul>
+     *   <li>严格保留所有人工条目（{@code MANUAL}）与所有已锁定条目（{@code locked == true}）</li>
+     *   <li>仅替换未锁定的 {@code AI_LEARNED} 排程习惯，最多写入 8 条并去重</li>
+     *   <li>若用户已显式关闭总开关（{@code userDisabled == true}），保持关闭状态不擅自打开</li>
+     *   <li>若用户从未显式关闭总开关且产出有效习惯，自动启用信息库使排程习惯生效</li>
+     * </ul>
+     */
+    public synchronized ProfileData replaceUnlockedAiHabits(UUID userId, List<String> learnedHabits) {
+        if (!localEnabled) {
+            return ProfileData.empty();
+        }
+        ProfileData current = read(userId);
+        if (current.userDisabled()) {
+            return current;
+        }
+        OffsetDateTime now = OffsetDateTime.now(Times.ZONE);
+        List<UserProfileEntry> kept = new ArrayList<>();
+        Set<String> lockedOrManualHabitNormalized = new LinkedHashSet<>();
+
+        for (UserProfileEntry entry : current.entries()) {
+            boolean replaceableAiHabit = entry.isScheduleHabit() && entry.isAiLearned() && !entry.locked();
+            if (replaceableAiHabit) {
+                continue;
+            }
+            kept.add(entry);
+            if (entry.isScheduleHabit()) {
+                lockedOrManualHabitNormalized.add(normalizeForDedupe(entry.content()));
+            }
+        }
+
+        int addedAi = 0;
+        Set<String> seenNew = new LinkedHashSet<>();
+        if (learnedHabits != null) {
+            for (String raw : learnedHabits) {
+                if (addedAi >= MAX_AI_LEARNED_HABITS || kept.size() >= MAX_ENTRIES) {
+                    break;
+                }
+                if (raw == null) {
+                    continue;
+                }
+                String clean = raw.trim();
+                if (clean.isEmpty()) {
+                    continue;
+                }
+                if (clean.length() > MAX_CONTENT_LENGTH) {
+                    clean = clean.substring(0, MAX_CONTENT_LENGTH);
+                }
+                String norm = normalizeForDedupe(clean);
+                if (norm.isEmpty() || lockedOrManualHabitNormalized.contains(norm) || !seenNew.add(norm)) {
+                    continue;
+                }
+                kept.add(new UserProfileEntry(
+                        UUID.randomUUID().toString(),
+                        UserProfileEntry.CATEGORY_SCHEDULE_HABIT,
+                        clean,
+                        now,
+                        UserProfileEntry.SOURCE_AI_LEARNED,
+                        false));
+                addedAi++;
+            }
+        }
+
+        boolean nextEnabled = current.enabled() || (!current.userDisabled() && !kept.isEmpty());
+        return save(userId, nextEnabled, kept, false);
     }
 
     public void delete(UUID userId) {
@@ -197,6 +285,13 @@ public class UserProfileStore {
         return userId == null ? "default" : userId.toString();
     }
 
+    private static String normalizeForDedupe(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.replaceAll("[\\s\\p{Punct}，。；：、（）()【】\\[\\]—–-]+", "").toLowerCase(Locale.ROOT);
+    }
+
     private static OffsetDateTime parseTime(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -227,14 +322,20 @@ public class UserProfileStore {
     public record ProfileData(
             boolean enabled,
             List<UserProfileEntry> entries,
-            OffsetDateTime updatedAt
+            OffsetDateTime updatedAt,
+            boolean userDisabled
     ) {
         public ProfileData {
             entries = entries == null ? List.of() : List.copyOf(entries);
         }
 
+        /** 向后兼容旧 3 参构造 */
+        public ProfileData(boolean enabled, List<UserProfileEntry> entries, OffsetDateTime updatedAt) {
+            this(enabled, entries, updatedAt, !enabled && entries != null && !entries.isEmpty());
+        }
+
         public static ProfileData empty() {
-            return new ProfileData(false, List.of(), null);
+            return new ProfileData(false, List.of(), null, false);
         }
     }
 }

@@ -77,6 +77,15 @@ public final class ErrorCodes {
     /** 非法状态迁移（5.7.3.4 第 344–353 行），#34 起使用 */
     public static final String TASK_ILLEGAL_TRANSITION = "E2006";
 
+    /** 未启用大模型或未配置 API Key，无法执行 AI 优化 */
+    public static final String TASK_LLM_NOT_CONFIGURED = "E2007";
+
+    /** 该待办正在 AI 优化中，请稍候 */
+    public static final String TASK_OPTIMIZE_IN_PROGRESS = "E2008";
+
+    /** 该待办没有可还原的原始规则快照 */
+    public static final String TASK_NO_RAW_SNAPSHOT = "E2009";
+
     // ===== 排程引擎（glean-plan）：E3xxx 段，从 E3001 起，只追加不复用 =====
 
     /** 排程无解：任务在当前视野内排不进任何可用时段 */
@@ -87,6 +96,15 @@ public final class ErrorCodes {
 
     /** 方案与新时段冲突：与其它当前方案重叠 */
     public static final String PLAN_CONFLICT = "E3003";
+
+    /** AI 排程预览已过期或不存在 */
+    public static final String PLAN_PREVIEW_EXPIRED = "E3004";
+
+    /** 没有可撤回的 AI 排程快照，或已被后续排程覆盖 */
+    public static final String PLAN_ROLLBACK_UNAVAILABLE = "E3005";
+
+    /** AI 智能排程生成或校验失败，已保持现有日程不变 */
+    public static final String PLAN_AI_FAILED = "E3006";
 
     // ===== 提醒服务（glean-remind）：E4xxx 段，从 E4001 起，只追加不复用 =====
 

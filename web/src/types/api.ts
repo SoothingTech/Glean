@@ -241,6 +241,12 @@ export interface RetryItemView {
   createdAt: string
 }
 
+/** 排程来源（docs/contract/enums.json: ScheduleSource） */
+export type ScheduleSource = 'RULE' | 'AI' | 'MANUAL'
+
+/** 改期/调时长隐性反馈来源 */
+export type MoveFeedbackSource = 'DRAG_MOVE' | 'QUICK_NUDGE' | 'RESIZE_DURATION' | 'UNDO_REVERT'
+
 /** 排程方案（GET /api/v1/plans） */
 export interface PlanItem {
   id: string
@@ -258,6 +264,256 @@ export interface PlanItem {
   taskStatus?: TaskStatus | null
   taskVersion?: number | null
   sourceSnippet?: string | null
+  scheduleSource?: ScheduleSource | null
+  aiPlanReason?: string | null
+  isFixed?: boolean
+}
+
+/** 排程生成模式（V18 统一工作台） */
+export type ScheduleArrangeMode = 'RULE' | 'AI'
+
+/** 日程安排工作台视界快捷范围 */
+export type ArrangeHorizonPreset = 'today' | 'week' | '7d' | '14d' | 'custom'
+
+/** 用户自定义避让时段（1=周一 … 7=周日） */
+export interface CustomAvoidPeriod {
+  id: string
+  label: string
+  start: string
+  end: string
+  daysOfWeek: number[]
+  enabled: boolean
+}
+
+/** 用户显性排程设定（V18 单一配置源，独立于大模型生效，同时驱动规则排程与 AI 排程） */
+export interface SchedulePreference {
+  activeStart: string
+  activeEnd: string
+  weekendCustomEnabled: boolean
+  weekendActiveStart: string
+  weekendActiveEnd: string
+  avoidLunch: boolean
+  lunchStart: string
+  lunchEnd: string
+  avoidDinner: boolean
+  dinnerStart: string
+  dinnerEnd: string
+  customAvoidPeriods: CustomAvoidPeriod[]
+  preferSamePlaceClustering: boolean
+  interBlockBufferMinutes: number
+  samePlaceBufferMinutes: number
+  ddlLeadDaysMin: number
+  ddlLeadDaysMax: number
+  ddlSafetyBufferMinutes: number
+  maxDailyElasticMinutes: number
+  taskDurationsMin: Record<string, number>
+  farDdlThresholdHours: number
+  floatingSpreadDays: number
+  slotAlignMinutes: number
+  minBlockMinutes: number
+  maxBlockMinutes: number
+  minFallbackBufferMinutes: number
+  allowExplicitWindowOverride: boolean
+  strictAvoidInAi: boolean
+}
+
+/** GET/PUT /api/v1/plans/preferences & POST /preferences/reset */
+export interface SchedulePreferenceView {
+  preference: SchedulePreference
+  defaults: SchedulePreference
+  customized: boolean
+  version: number
+  updatedAt: string | null
+}
+
+/** 待排池中的弹性待办项 */
+export interface PoolTaskItem {
+  taskId: string
+  title: string
+  taskType: string | null
+  taskTypeLabel: string | null
+  place: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  estimatedDurationMin: number
+  currentPlanId: string | null
+  currentStart: string | null
+  currentEnd: string | null
+  currentScheduleSource: ScheduleSource | null
+}
+
+/** 待排池中的已锁定固定日程摘要 */
+export interface FixedEventSummary {
+  taskId: string
+  planId: string | null
+  title: string
+  taskType: string | null
+  taskTypeLabel: string | null
+  place: string | null
+  start: string
+  end: string
+}
+
+/** GET /api/v1/plans/arrange/pool */
+export interface ArrangePoolResponse {
+  from: string
+  to: string
+  llmReady: boolean
+  flexibleTasks: PoolTaskItem[]
+  fixedEvents: FixedEventSummary[]
+  outOfHorizonCount: number
+  latestRollback: AiRollbackStatus
+}
+
+/** 预览中未能排入的任务与原因 */
+export interface UnscheduledPreviewItem {
+  taskId: string
+  title: string
+  taskType: string | null
+  taskTypeLabel: string | null
+  place: string | null
+  deadline: string | null
+  reason: string
+}
+
+/** 排程单条 Diff 预览项（规则与 AI 通用） */
+export interface AiPlanPreviewItem {
+  taskId: string
+  title: string
+  taskType: string | null
+  taskTypeLabel: string | null
+  place: string | null
+  deadline: string | null
+  sourceSnippet: string | null
+  oldPlanId: string | null
+  oldStart: string | null
+  oldEnd: string | null
+  newStart: string
+  newEnd: string
+  scheduleSource: ScheduleSource
+  aiPlanReason: string | null
+  changed: boolean
+  newlyScheduled: boolean
+  guardrailCorrected: boolean
+  matchedRules?: string[]
+}
+
+/** 排程预览统计 */
+export interface AiPlanPreviewStats {
+  totalFlexible: number
+  movedCount: number
+  addedCount: number
+  unchangedCount: number
+  correctedCount: number
+  unscheduledCount: number
+  excludedCount?: number
+}
+
+/** AI 排程 Copilot 单轮精简对话记录 */
+export interface CopilotTurn {
+  userInstruction: string
+  reply: string
+  conflicts: string[]
+  suggestedHabit: string | null
+  at: string
+}
+
+/** @ 引用任务候选（待排弹性待办或固定日程参考） */
+export interface CopilotMentionOption {
+  taskId: string
+  title: string
+  kind: 'FLEXIBLE' | 'FIXED'
+  meta?: string
+}
+
+/** POST /api/v1/plans/preview（与 /preview/refine、/ai-preview 兼容） */
+export interface AiPlanPreviewResponse {
+  previewId: string | null
+  mode?: ScheduleArrangeMode
+  summary: string
+  matchedHabits: string[]
+  items: AiPlanPreviewItem[]
+  unscheduled?: UnscheduledPreviewItem[]
+  fixedPlanIds: string[]
+  stats: AiPlanPreviewStats
+  model: string | null
+  reply?: string | null
+  tempConstraints?: string[]
+  changedTaskIds?: string[]
+  suggestedLongTermHabit?: string | null
+  conflicts?: string[]
+  lockedTaskIds?: string[]
+  chatHistory?: CopilotTurn[]
+}
+
+/** POST /api/v1/plans/apply（与 /ai-apply 兼容） */
+export interface AiPlanApplyResponse {
+  batchId: string | null
+  mode?: ScheduleArrangeMode
+  summary: string
+  appliedCount: number
+  correctedCount: number
+  plans: PlanItem[]
+}
+
+/** GET /api/v1/plans/rollback/latest */
+export interface AiRollbackStatus {
+  available: boolean
+  batchId: string | null
+  mode?: ScheduleArrangeMode | null
+  summary: string | null
+  appliedAt: string | null
+}
+
+/** POST /api/v1/plans/rollback */
+export interface AiPlanRollbackResponse {
+  batchId: string
+  mode?: ScheduleArrangeMode
+  restoredCount: number
+  plans: PlanItem[]
+}
+
+export interface ScheduleWindowPreference {
+  range: string
+  count: number
+}
+
+export interface ScheduleHabitStats {
+  avoidedWindows: ScheduleWindowPreference[]
+  preferredWindows: ScheduleWindowPreference[]
+  avgDurationByTypeMin: Record<string, number>
+  avgDeadlineLeadHours: number | null
+  clusteredPlaces: string[]
+  totalFeedbackCount: number
+  unsummarizedCount: number
+}
+
+export interface ScheduleHabitItem {
+  id: string
+  content: string
+  source: 'MANUAL' | 'AI_LEARNED'
+  locked: boolean
+}
+
+/** GET /api/v1/plans/habits */
+export interface ScheduleHabitOverview {
+  llmReady: boolean
+  profileEnabled: boolean
+  profileUserDisabled: boolean
+  triggerThreshold: number
+  stats: ScheduleHabitStats
+  learnedHabits: ScheduleHabitItem[]
+}
+
+/** POST /api/v1/plans/habits/refresh */
+export interface ScheduleHabitRefreshResult {
+  updated: boolean
+  skippedByUserDisabled: boolean
+  learnedCount: number
+  summary: string
+  scheduleHabits: ScheduleHabitItem[]
+  stats: ScheduleHabitStats
 }
 
 /** 日历投影条目（GET /api/v1/views/calendar），用于顶部全天/DDL 横条补充 */
@@ -296,6 +552,35 @@ export type TaskStatus =
   | 'DONE'
   | 'CANCELLED'
   | 'EXPIRED'
+
+/** 待办 AI 优化状态（docs/contract/enums.json: AiOptimizeStatus） */
+export type AiOptimizeStatus = 'NONE' | 'PENDING' | 'DONE' | 'FAILED'
+
+/** 单条手动触发 AI 优化结果（POST /api/v1/tasks/{id}/ai-optimize） */
+export interface TaskOptimizeActionResult {
+  taskId: string
+  aiOptimizeStatus: AiOptimizeStatus
+  aiOptimizeReason: string | null
+  alreadyOptimized: boolean
+  version: number
+}
+
+/** 批量手动触发 AI 优化单条结果 */
+export interface BatchOptimizeItemResult {
+  taskId: string
+  aiOptimizeStatus: AiOptimizeStatus | null
+  ok: boolean
+  code: string | null
+  message: string | null
+}
+
+/** 批量手动触发 AI 优化响应（POST /api/v1/tasks/batch/ai-optimize） */
+export interface BatchOptimizeResult {
+  acceptedCount: number
+  skippedCount: number
+  failedCount: number
+  results: BatchOptimizeItemResult[]
+}
 
 /** 收件箱条目的来源渠道（由消息片段投影；老数据可能整体缺失） */
 export interface InboxSource {
@@ -391,6 +676,12 @@ export interface InboxItem {
   mergedCount?: number | null
   /** 合并来源明细（P6，含主任务原始消息） */
   mergedSources?: InboxMergedSource[] | null
+  /** AI 自动/手动优化状态（V16） */
+  aiOptimizeStatus?: AiOptimizeStatus | null
+  /** AI 优化简短理由或失败降级提示（V16） */
+  aiOptimizeReason?: string | null
+  /** 是否存在规则快照支持「还原原文」（V16） */
+  canRestoreOriginal?: boolean | null
 }
 
 /** PATCH /tasks/{id} 可编辑字段；clear 列出要清空的字段（null 表示不改） */
@@ -434,6 +725,9 @@ export interface TaskDetail {
   version: number
   createdAt: string
   updatedAt: string
+  aiOptimizeStatus?: AiOptimizeStatus | null
+  aiOptimizeReason?: string | null
+  canRestoreOriginal?: boolean | null
 }
 
 /** 字段级证据区间：span 以「码位」计，与原文一致 */
@@ -499,6 +793,9 @@ export interface TaskDetailFull {
   version: number
   createdAt: string
   updatedAt: string
+  aiOptimizeStatus?: AiOptimizeStatus | null
+  aiOptimizeReason?: string | null
+  canRestoreOriginal?: boolean | null
 }
 
 /** 任务修订记录（GET /tasks/{id}/revisions） */
@@ -564,7 +861,15 @@ export interface LlmTestResult {
   message: string
 }
 
-export type UserProfileCategory = 'IDENTITY' | 'PLACE' | 'SCHEDULE' | 'PREFERENCE' | 'OTHER'
+export type UserProfileCategory =
+  | 'IDENTITY'
+  | 'PLACE'
+  | 'SCHEDULE'
+  | 'PREFERENCE'
+  | 'SCHEDULE_HABIT'
+  | 'OTHER'
+
+export type UserProfileSource = 'MANUAL' | 'AI_LEARNED'
 
 /** 用户信息库条目（GET /api/v1/profile） */
 export interface UserProfileEntry {
@@ -572,6 +877,8 @@ export interface UserProfileEntry {
   category: UserProfileCategory
   content: string
   updatedAt: string | null
+  source?: UserProfileSource
+  locked?: boolean
 }
 
 /** 用户信息库：仅在本机保存，LLM 启用后才可用 */
@@ -590,6 +897,8 @@ export interface UserProfileUpdate {
     id?: string
     category: UserProfileCategory
     content: string
+    source?: UserProfileSource
+    locked?: boolean
   }>
 }
 

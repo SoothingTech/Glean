@@ -190,8 +190,11 @@ const summaryText = computed(() => {
           </svg>
         </div>
         <p class="agenda-empty__title">这一天还没有安排</p>
-        <p class="agenda-empty__sub">可在待办收件箱确认碎片事项，或让系统自动排入空闲时段。</p>
-        <RouterLink to="/inbox" class="agenda-empty__cta">查看待办收件箱</RouterLink>
+        <p class="agenda-empty__sub">可在待办信箱确认碎片事项，或前往日程安排统一规划。</p>
+        <div class="agenda-empty__actions">
+          <RouterLink to="/arrange" class="agenda-empty__cta">前往日程安排 →</RouterLink>
+          <RouterLink to="/inbox" class="agenda-empty__cta agenda-empty__cta--sub">待办信箱</RouterLink>
+        </div>
       </div>
 
       <div v-else class="agenda-body">
@@ -802,6 +805,14 @@ const summaryText = computed(() => {
   color: var(--muted, #64748b);
 }
 
+.agenda-empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
 .agenda-empty__cta {
   display: inline-flex;
   align-items: center;
@@ -819,6 +830,18 @@ const summaryText = computed(() => {
 .agenda-empty__cta:hover {
   background: var(--pine, #1b6b5a);
   color: #ffffff;
+}
+
+.agenda-empty__cta--sub {
+  border-color: var(--line, #e6ecea);
+  background: var(--surface, #f8fafb);
+  color: var(--ink-soft, #475569);
+}
+
+.agenda-empty__cta--sub:hover {
+  border-color: var(--pine-border, #cbe5dc);
+  background: var(--pine-soft, #edf6f3);
+  color: var(--pine, #1b6b5a);
 }
 
 @media (max-width: 1024px) {

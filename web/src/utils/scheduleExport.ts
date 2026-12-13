@@ -16,6 +16,7 @@ import {
 } from './scheduleDates'
 import {
   extractScheduleKeyFields,
+  getAiPlanReason,
   getCategoryPalette,
   type AllDayEntry,
   type DeadlineMarker,
@@ -796,10 +797,13 @@ function renderTimeGridCanvas(
             drawTruncatedText(ctx, txt, kx + 7, row2Y + 0.5, pillW - 14)
             kx += pillW + 6
           }
-        } else if (card.plan.reason) {
-          ctx.font = `400 11.5px ${FONT_UI}`
-          ctx.fillStyle = COLOR.muted
-          drawTruncatedText(ctx, card.plan.reason, textX, row2Y + 0.5, textMaxW)
+        } else {
+          const aiReason = getAiPlanReason(card.plan)
+          if (aiReason) {
+            ctx.font = `400 11.5px ${FONT_UI}`
+            ctx.fillStyle = COLOR.muted
+            drawTruncatedText(ctx, aiReason, textX, row2Y + 0.5, textMaxW)
+          }
         }
       } else if (eh < 40) {
         // 周视图紧凑单行模式：把全部宽度留给标题

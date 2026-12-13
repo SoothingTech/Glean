@@ -4,6 +4,8 @@ export interface ScheduleUndoState {
   message: string
   undoing: boolean
   canUndo: boolean
+  undoLabel?: string
+  durationMs?: number
 }
 
 defineProps<{
@@ -30,7 +32,7 @@ const emit = defineEmits<{
           :loading="state.undoing"
           @click="emit('undo')"
         >
-          撤销
+          {{ state.undoLabel || '撤销' }}
         </el-button>
         <button
           type="button"
@@ -40,7 +42,11 @@ const emit = defineEmits<{
         >
           ×
         </button>
-        <span :key="state.key" class="sched-undo__bar" />
+        <span
+          :key="state.key"
+          class="sched-undo__bar"
+          :style="{ '--undo-duration': `${(state.durationMs ?? 5000) / 1000}s` }"
+        />
       </div>
     </transition>
   </Teleport>
@@ -107,7 +113,7 @@ const emit = defineEmits<{
   width: 100%;
   background: #488c7d;
   transform-origin: left center;
-  animation: schedUndoCountdown 5s linear forwards;
+  animation: schedUndoCountdown var(--undo-duration, 5s) linear forwards;
 }
 
 @keyframes schedUndoCountdown {

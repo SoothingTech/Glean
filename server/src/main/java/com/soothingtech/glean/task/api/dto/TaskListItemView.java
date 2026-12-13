@@ -23,6 +23,9 @@ public record TaskListItemView(
         int version,
         UUID sourceMessageId,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt
+        OffsetDateTime updatedAt,
+        String aiOptimizeStatus,
+        String aiOptimizeReason,
+        boolean canRestoreOriginal
 ) {
 }

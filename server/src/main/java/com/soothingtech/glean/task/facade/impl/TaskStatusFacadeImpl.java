@@ -61,4 +61,33 @@ public class TaskStatusFacadeImpl implements TaskStatusFacade {
         }
         return changed;
     }
+
+    @Override
+    @Transactional
+    public int restoreConfirmed(UUID userId, Collection<UUID> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return 0;
+        }
+        int changed = 0;
+        for (UUID taskId : taskIds) {
+            Optional<Task> found = taskRepository.findByIdAndUserId(taskId, userId);
+            if (found.isEmpty()) {
+                continue;
+            }
+            Task task = found.get();
+            if (task.getStatus() != TaskStatus.SCHEDULED) {
+                continue;
+            }
+            Map<String, Object> before = new LinkedHashMap<>();
+            before.put("status", task.getStatus().code());
+            task.restoreStatus(TaskStatus.CONFIRMED);
+            Task saved = taskRepository.saveAndFlush(task);
+            Map<String, Object> after = new LinkedHashMap<>();
+            after.put("status", saved.getStatus().code());
+            revisionRepository.save(new TaskRevision(saved.getId(), saved.getVersion(),
+                    TaskRevision.ACTION_UNDONE, before, after, "system:plan-rollback"));
+            changed++;
+        }
+        return changed;
+    }
 }

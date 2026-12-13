@@ -43,11 +43,24 @@
     { "code": "DONE", "db": "DONE", "label": "完成" },
     { "code": "CANCELLED", "db": "CANCELLED", "label": "取消" },
     { "code": "UNDONE", "db": "UNDONE", "label": "撤销" },
-    { "code": "REOPENED", "db": "REOPENED", "label": "撤回/恢复" }
+    { "code": "REOPENED", "db": "REOPENED", "label": "撤回/恢复" },
+    { "code": "AI_OPTIMIZED", "db": "AI_OPTIMIZED", "label": "AI 优化" },
+    { "code": "AI_RESTORED", "db": "AI_RESTORED", "label": "还原原文" }
+  ],
+  "AiOptimizeStatus": [
+    { "code": "NONE", "db": "NONE", "label": "未优化" },
+    { "code": "PENDING", "db": "PENDING", "label": "优化中" },
+    { "code": "DONE", "db": "DONE", "label": "已优化" },
+    { "code": "FAILED", "db": "FAILED", "label": "优化失败" }
   ],
   "PlanSolver": [
     { "code": "GREEDY", "db": "GREEDY", "label": "贪心" },
     { "code": "CP_SAT", "db": "CP_SAT", "label": "约束求解" }
+  ],
+  "ScheduleSource": [
+    { "code": "RULE", "db": "RULE", "label": "规则排程" },
+    { "code": "AI", "db": "AI", "label": "AI 智能排程" },
+    { "code": "MANUAL", "db": "MANUAL", "label": "手动调整" }
   ],
   "ReminderState": [
     { "code": "ARMED", "db": "ARMED", "label": "待触发" },

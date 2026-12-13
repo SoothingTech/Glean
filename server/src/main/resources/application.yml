@@ -132,10 +132,42 @@ glean:
       # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
       high: 0.85
       low: 0.60
+    optimize:
+      # 待办信箱 AI 自动优化配置（三档模式联动 + 并发限流）
+      prompt-version: optimize/v1
+      max-input-chars: 1500
+      core-pool-size: 2
+      max-pool-size: 4
+      queue-capacity: 100
+      per-user-max-concurrency: 2
+      batch-max-items: 50
+      stale-pending-seconds: 180
+      recovery-enabled: true
+      balanced:
+        refine-all-auto-confirm: true
+        auto-confirm-title-min-chars: 12
+        inbox-title-verbose-chars: 20
+        merged-min-chars: 80
   plan:
-    # 自动排程仍为 09:00–21:00；手动拖拽改期放宽为 06:00–23:30
+    # 自动排程默认活跃窗 08:00–22:00（避开午休 12:00–13:30、晚饭 17:30–19:00 与深夜 22:00–08:00）
+    # 手动拖拽改期放宽为 06:00–23:30
     manual-start: "06:00"
     manual-end: "23:30"
+    active-start: "08:00"
+    active-end: "22:00"
+    lunch-start: "12:00"
+    lunch-end: "13:30"
+    dinner-start: "17:30"
+    dinner-end: "19:00"
+    inter-block-buffer-minutes: 15
+    same-place-buffer-minutes: 5
+    ai:
+      prompt-version: schedule/v1
+      habit-prompt-version: schedule/habit-v1
+      preview-ttl-minutes: 30
+      habit-trigger-threshold: 8
+      habit-cooldown-minutes: 10
+      habit-auto-enabled: true
   remind:
     suppress:
       # #48 抑制规则（概要设计 5.3.5）：阈值全部走配置，不写死

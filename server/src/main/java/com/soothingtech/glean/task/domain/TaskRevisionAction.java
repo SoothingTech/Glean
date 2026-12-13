@@ -17,7 +17,9 @@ public enum TaskRevisionAction {
     DONE("DONE", "完成"),
     CANCELLED("CANCELLED", "取消"),
     UNDONE("UNDONE", "撤销"),
-    REOPENED("REOPENED", "撤回/恢复");
+    REOPENED("REOPENED", "撤回/恢复"),
+    AI_OPTIMIZED("AI_OPTIMIZED", "AI 优化"),
+    AI_RESTORED("AI_RESTORED", "还原原文");
 
     private final String code;
     private final String label;
