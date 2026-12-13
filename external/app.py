@@ -32,7 +32,12 @@ _asr_recognizer: sherpa_onnx.OfflineRecognizer | None = None
 
 
 def _init_ocr() -> RapidOCR:
-    return RapidOCR()
+    # 手机长截图通常有 2400–3000px 长边，默认 max_side_len=2000 会把整张图缩小，
+    # 浅色气泡里的小字号文字容易漏识别；这里保留接近原始分辨率，并略微放宽文本置信度。
+    return RapidOCR(params={
+        "Global.max_side_len": 3200,
+        "Global.text_score": 0.4,
+    })
 
 
 def _init_asr() -> sherpa_onnx.OfflineRecognizer | None:

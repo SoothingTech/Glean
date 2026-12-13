@@ -79,6 +79,129 @@ class ChatScreenshotParserTest {
     }
 
     @Test
+    void ignoresAvatarWatermarkText() {
+        OcrDocument doc = new OcrDocument(1080, 1920, List.of(
+                new OcrBoxedLine("23计科2班通知群(42)", 280, 120, 400, 26),
+                new OcrBoxedLine("01王奕童", 100, 250, 120, 24),
+                new OcrBoxedLine("@煌 你还在信息楼吗", 140, 300, 400, 36),
+                new OcrBoxedLine("煌", 900, 250, 30, 18),
+                new OcrBoxedLine("我爱学习", 900, 300, 50, 30),
+                new OcrBoxedLine("我爱学习", 900, 450, 50, 30),
+                new OcrBoxedLine("在啊", 850, 340, 120, 60)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "avatar.png", 102400, doc);
+
+        assertThat(res.dialogueContent()).doesNotContain("我爱学习");
+        assertThat(res.dialogueContent()).doesNotContain("煌我爱学习");
+        assertThat(res.dialogueContent()).doesNotContain("煌在啊");
+        assertThat(res.dialogueContent()).contains("你还在信息楼吗");
+        assertThat(res.dialogueContent()).contains("在啊");
+    }
+
+    @Test
+    void keepsShortLeftQuestionBeforeWiderRightBubble() {
+        OcrDocument doc = new OcrDocument(1080, 1920, List.of(
+                new OcrBoxedLine("23计科2班通知群(42)", 280, 120, 400, 26),
+                new OcrBoxedLine("01王奕童", 160, 280, 120, 24),
+                new OcrBoxedLine("你在信息楼吗", 190, 330, 240, 36),
+                new OcrBoxedLine("煜在啊", 620, 430, 300, 36),
+                new OcrBoxedLine("要准备回宿舍吗", 190, 520, 300, 36),
+                new OcrBoxedLine("煜对啊", 620, 600, 300, 36)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "chat.png", 102400, doc);
+
+        // 短句后接更宽的右侧气泡时，不能把这句话误当成昵称标签吞掉
+        assertThat(res.dialogueContent()).contains("你在信息楼吗");
+        assertThat(res.dialogueContent()).contains("要准备回宿舍吗");
+    }
+
+    @Test
+    void keepsShortRightAlignedMessageAboveLongerRightBubble() {
+        OcrDocument doc = new OcrDocument(1080, 1920, List.of(
+                new OcrBoxedLine("23计科2班通知群(42)", 280, 120, 400, 26),
+                new OcrBoxedLine("01王奕童", 160, 280, 120, 24),
+                new OcrBoxedLine("你在信息楼吗", 620, 330, 300, 30),
+                new OcrBoxedLine("要准备回宿舍吗", 620, 430, 380, 36),
+                new OcrBoxedLine("煜对啊", 620, 530, 300, 36)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "chat.png", 102400, doc);
+
+        // 右侧连续气泡里较短的上一句不是头像昵称，不能被右边缘噪声过滤掉
+        assertThat(res.dialogueContent()).contains("你在信息楼吗");
+        assertThat(res.dialogueContent()).contains("要准备回宿舍吗");
+    }
+
+    @Test
+    void keepsLeftQuestionWhenRightNicknameIsSeparateLine() {
+        // 真实 700×500 截图（群聊）的 OCR 坐标：右侧昵称“煜”与蓝色气泡是两行
+        OcrDocument doc = new OcrDocument(700, 500, List.of(
+                new OcrBoxedLine("01王奕童", 102, 27, 72, 21),
+                new OcrBoxedLine("@煜 你还在信息楼吗", 114, 65, 185, 24),
+                new OcrBoxedLine("煜", 606, 145, 23, 22),
+                new OcrBoxedLine("在啊", 561, 183, 45, 26),
+                new OcrBoxedLine("01王奕童", 102, 272, 72, 21),
+                new OcrBoxedLine("要准备回宿舍吗", 115, 310, 137, 24),
+                new OcrBoxedLine("煜", 606, 401, 23, 21),
+                new OcrBoxedLine("对啊", 558, 438, 50, 27)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "real.png", 72000, doc);
+
+        assertThat(res.dialogueContent()).contains("01王奕童：@煜你还在信息楼吗");
+        assertThat(res.dialogueContent()).contains("煜：在啊");
+        assertThat(res.dialogueContent()).contains("01王奕童：要准备回宿舍吗");
+        assertThat(res.dialogueContent()).contains("煜：对啊");
+    }
+
+    @Test
+    void keepsQuestionWithoutAtMentionFromBeingTreatedAsSpeakerLabel() {
+        // OCR 有时会漏掉开头的“@”，短问句更容易被误判成昵称标签
+        OcrDocument doc = new OcrDocument(700, 500, List.of(
+                new OcrBoxedLine("01王奕童", 102, 27, 72, 21),
+                new OcrBoxedLine("煜 你还在信息楼吗", 114, 65, 160, 20),
+                new OcrBoxedLine("煜", 606, 145, 23, 22),
+                new OcrBoxedLine("在啊", 561, 183, 45, 26),
+                new OcrBoxedLine("01王奕童", 102, 272, 72, 21),
+                new OcrBoxedLine("要准备回宿舍吗", 115, 310, 137, 24),
+                new OcrBoxedLine("煜", 606, 401, 23, 21),
+                new OcrBoxedLine("对啊", 558, 438, 50, 27)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "real.png", 72000, doc);
+
+        assertThat(res.dialogueContent()).contains("你还在信息楼吗");
+    }
+
+    @Test
+    void keepsFirstMessageWhenTopLabelFallsOutsideHeaderZone() {
+        // 实际 698×515 截图放大 2 倍后的 OCR 坐标：顶部昵称 y=27 落在 3% 标题区之外，
+        // 第一条消息 y=117 反而落在标题区，旧逻辑会把这条消息当成会话标题吞掉。
+        OcrDocument doc = new OcrDocument(1396, 1030, List.of(
+                new OcrBoxedLine("01王奕童", 169, 27, 160, 45),
+                new OcrBoxedLine("@煜 你还在信息楼吗", 201, 117, 399, 50),
+                new OcrBoxedLine("煜", 1208, 277, 54, 52),
+                new OcrBoxedLine("我爱学习", 1299, 309, 51, 18),
+                new OcrBoxedLine("在啊", 1129, 364, 103, 60),
+                new OcrBoxedLine("01王奕童", 169, 531, 160, 45),
+                new OcrBoxedLine("要准备回宿舍吗", 197, 619, 306, 53),
+                new OcrBoxedLine("煜", 1209, 784, 52, 48),
+                new OcrBoxedLine("我爱学习", 1299, 811, 52, 21),
+                new OcrBoxedLine("对啊", 1130, 873, 100, 52)
+        ), null);
+
+        ScreenshotOcrResult res = parser.parse(0, "1111.png", 149679, doc);
+
+        assertThat(res.dialogueContent()).isEqualTo("""
+                01王奕童：@煜你还在信息楼吗
+                煜：在啊
+                01王奕童：要准备回宿舍吗
+                煜：对啊""");
+    }
+
+    @Test
     void flagsIncompleteWhenHeaderAndSpeakerAreMissing() {
         OcrDocument doc = new OcrDocument(1080, 1920, List.of(
                 new OcrBoxedLine("周 五 记 得 交 电 费 50 元", 180, 520, 440, 36)

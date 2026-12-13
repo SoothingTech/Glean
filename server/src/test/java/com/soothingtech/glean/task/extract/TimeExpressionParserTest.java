@@ -34,6 +34,15 @@ class TimeExpressionParserTest {
         return OffsetDateTime.parse(iso);
     }
 
+    @Test
+    void nightWordWithoutClockUsesEveningWindow() {
+        TimeRange range = p("今晚科教楼308做实验");
+
+        assertThat(range.precision()).isEqualTo(TimePrecision.RANGE);
+        assertThat(range.windowStart()).isEqualTo(at("2026-12-07T18:00:00+08:00"));
+        assertThat(range.windowEnd()).isEqualTo(at("2026-12-07T23:00:00+08:00"));
+    }
+
     // ================= B1：「下周X」不能被整周区间吞掉 =================
 
     @Test

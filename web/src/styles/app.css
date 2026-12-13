@@ -1119,6 +1119,84 @@ button:focus-visible,
   color: var(--ink-soft);
 }
 
+.ai-preview {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--pine-border);
+  background: var(--pine-soft);
+}
+
+.ai-preview__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--pine);
+}
+
+.ai-preview__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.ai-preview__grid > div {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-preview__label {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.ai-preview__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ai-preview__warn {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-inner);
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  color: #9a3412;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ai-preview__info {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-inner);
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ai-preview__grid strong,
+.ai-preview__grid span:last-child {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 700px) {
+  .ai-preview__grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .result-banner {
   margin-top: 16px;
   padding: 12px 16px;
@@ -1382,6 +1460,11 @@ button:focus-visible,
 }
 
 /* 工作原理弹窗步骤 */
+.how-dialog .el-dialog__body {
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
 .how-steps {
   display: flex;
   flex-direction: column;

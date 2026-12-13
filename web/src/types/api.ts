@@ -193,6 +193,36 @@ export interface PrefilterPreviewResult {
   score: number
 }
 
+/** POST /api/v1/ai/preview：AI 处理预览（不落库） */
+export interface AiPreviewResult {
+  previewId: string | null
+  type: string | null
+  typeLabel: string | null
+  title: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  timePrecision: string
+  place: string | null
+  confidence: number
+  evidence: Record<string, string>
+  degradedReason: string | null
+  modelUsed: boolean
+  modelError: string | null
+  promptVersion: string
+}
+
+/** 用户对 AI 预览结果的手工修改；提交时覆盖缓存/规则结果 */
+export interface AiPreviewOverride {
+  title: string | null
+  type: string | null
+  windowStart: string | null
+  windowEnd: string | null
+  deadline: string | null
+  timePrecision: string
+  place: string | null
+}
+
 export interface AsrTranscribeResult {
   text: string
   elapsedMs: number
@@ -496,3 +526,71 @@ export interface QqOfficialLoginView {
   lastError: string | null
   updatedAt: string | null
 }
+
+/** 本机大模型配置（GET /api/v1/llm/config） */
+export interface LlmConfigView {
+  enabled: boolean
+  provider: string
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+  apiKeyHint: string | null
+  temperature: number
+  maxOutputTokens: number
+  jsonMode: boolean
+  /** LOCAL = 本机文件，ENV = 服务端环境变量，NONE = 未配置 */
+  source: 'LOCAL' | 'ENV' | 'NONE'
+  configPath: string
+  updatedAt: string | null
+}
+
+/** PUT /api/v1/llm/config 请求；apiKey 省略/留空表示保留已保存的 Key */
+export interface LlmConfigUpdate {
+  enabled: boolean
+  provider: string
+  baseUrl: string
+  model: string
+  apiKey?: string
+  temperature: number
+  maxOutputTokens: number
+  jsonMode: boolean
+}
+
+/** POST /api/v1/llm/test 结果 */
+export interface LlmTestResult {
+  ok: boolean
+  latencyMs: number
+  model: string
+  message: string
+}
+
+export type UserProfileCategory = 'IDENTITY' | 'PLACE' | 'SCHEDULE' | 'PREFERENCE' | 'OTHER'
+
+/** 用户信息库条目（GET /api/v1/profile） */
+export interface UserProfileEntry {
+  id: string
+  category: UserProfileCategory
+  content: string
+  updatedAt: string | null
+}
+
+/** 用户信息库：仅在本机保存，LLM 启用后才可用 */
+export interface UserProfileView {
+  enabled: boolean
+  /** 后端当前大模型是否可用；前端另用已保存的 LLM 配置做即时禁用 */
+  available: boolean
+  entries: UserProfileEntry[]
+  storagePath: string
+  updatedAt: string | null
+}
+
+export interface UserProfileUpdate {
+  enabled: boolean
+  entries: Array<{
+    id?: string
+    category: UserProfileCategory
+    content: string
+  }>
+}
+
+

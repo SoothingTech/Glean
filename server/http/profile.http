@@ -1,0 +1,26 @@
+### Glean 用户信息库自测（权限控制页）
+### 前提：大模型已启用并保存；否则 PUT enabled=true 会返回 400。
+@host = http://localhost:8080/api/v1
+@token = 粘贴登录返回的 accessToken
+
+### 1. 读取信息库（available 表示大模型是否生效）
+GET {{host}}/profile
+Authorization: Bearer {{token}}
+
+### 2. 保存信息库（仅本机 data/profile/<userId>.json）
+PUT {{host}}/profile
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "entries": [
+    {"id": "p1", "category": "PLACE", "content": "常用取件点：南门菜鸟驿站"},
+    {"id": "p2", "category": "SCHEDULE", "content": "周三下午有课，不方便处理事务"},
+    {"id": "p3", "category": "PREFERENCE", "content": "缴费优先使用校园卡"}
+  ]
+}
+
+### 3. 清空信息库并关闭开关
+DELETE {{host}}/profile
+Authorization: Bearer {{token}}

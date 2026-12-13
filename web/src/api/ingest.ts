@@ -1,5 +1,7 @@
 import { api, apiBlob } from './http'
 import type {
+  AiPreviewOverride,
+  AiPreviewResult,
   AsrTranscribeResult,
   BatchIngestResult,
   ExternalStatusView,
@@ -48,6 +50,8 @@ export function ingestManualJson(
     senderId?: string
     capturedAt?: string
     clientRequestId?: string
+    aiPreviewId?: string
+    aiPreviewOverride?: AiPreviewOverride
   },
   idempotencyKey?: string,
 ): Promise<ManualIngestResult> {
@@ -203,6 +207,14 @@ export function listLexicon(): Promise<LexiconItemView[]> {
 
 export function previewPrefilter(text: string): Promise<PrefilterPreviewResult> {
   return api({ url: '/ingest/prefilter/preview', method: 'post', data: { text } })
+}
+
+/** AI 处理：同步抽取预览，不落库；确认后再调用提交采集 */
+export function previewAiExtraction(payload: {
+  text: string
+  capturedAt?: string
+}): Promise<AiPreviewResult> {
+  return api({ url: '/ai/preview', method: 'post', data: payload, timeout: 30000 })
 }
 
 export function listRetries(): Promise<RetryItemView[]> {

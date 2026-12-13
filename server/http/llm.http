@@ -1,0 +1,44 @@
+﻿### Glean 澶фā鍨嬬鐞嗚嚜娴嬶紙鏉冮檺鎺у埗椤碉級
+### 鎴愬姛鍝嶅簲缁熶竴涓?{"code":"0","data":...}锛汚PI Key 姘镐笉鍥炴樉锛屽彧杩斿洖鎺╃爜銆?@host = http://localhost:8080/api/v1
+@token = 绮樿创鐧诲綍杩斿洖鐨?accessToken
+@baseUrl = https://api.deepseek.com/v1
+@model = deepseek-chat
+@apiKey = sk-浣犵殑key
+
+### 1. 璇诲彇褰撳墠鐢ㄦ埛閰嶇疆锛坰ource: LOCAL / ENV / NONE锛?GET {{host}}/llm/config
+Authorization: Bearer {{token}}
+
+### 2. 淇濆瓨鍒版湰鏈猴紙apiKey 鐣欑┖琛ㄧず淇濈暀宸蹭繚瀛樼殑 Key锛?# 瀹為檯钀界洏锛歴erver/data/llm/<userId>.json锛汯ey 鐢ㄥ悓鐩綍 .secret.key 鍋?AES-GCM 鍔犲瘑
+PUT {{host}}/llm/config
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "provider": "deepseek",
+  "baseUrl": "{{baseUrl}}",
+  "model": "{{model}}",
+  "apiKey": "{{apiKey}}",
+  "temperature": 0.0,
+  "maxOutputTokens": 2048,
+  "jsonMode": true
+}
+
+### 3. 娴嬭瘯杩炴帴锛堜笉钀界洏锛沘piKey 鐣欑┖鍒欑敤宸蹭繚瀛樼殑 Key锛?POST {{host}}/llm/test
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "provider": "deepseek",
+  "baseUrl": "{{baseUrl}}",
+  "model": "{{model}}",
+  "apiKey": "{{apiKey}}",
+  "temperature": 0.0,
+  "maxOutputTokens": 2048,
+  "jsonMode": true
+}
+
+### 4. 娓呴櫎鏈満閰嶇疆锛屽洖閫€鍒?GLEAN_LLM_* 鐜鍙橀噺锛堝鏈夛級
+DELETE {{host}}/llm/config
+Authorization: Bearer {{token}}

@@ -106,12 +106,28 @@ glean:
       # 词典"唯一命中"判定阈值：RulePrefilter 得分 >= 该值记 c_type=1.0，否则记 0.6
       # 见 #30 返修（非阻塞 4）：原先是代码里硬编码的 0.85
       exact-score: 0.85
-      # #35 大模型抽取：默认关闭，只跑规则；接入模型后把 enabled 打开并填 model
-      enabled: false
+      # #35 大模型抽取：默认关闭，只跑规则；接入模型后把 enabled 打开并填 base-url/model
+      enabled: ${GLEAN_LLM_ENABLED:false}
       prompt-version: extract/v1
-      model: ""
-      timeout-ms: 8000
+      # OpenAI 兼容接口，例如 https://api.deepseek.com/v1、https://dashscope.aliyuncs.com/compatible-mode/v1
+      # 本地 Ollama 可用 http://127.0.0.1:11434/v1（api-key 留空）
+      base-url: ${GLEAN_LLM_BASE_URL:}
+      api-key: ${GLEAN_LLM_API_KEY:}
+      model: ${GLEAN_LLM_MODEL:}
+      temperature: 0.0
+      max-output-tokens: 2048
+      timeout-ms: ${GLEAN_LLM_TIMEOUT_MS:20000}
+      connect-timeout-ms: ${GLEAN_LLM_CONNECT_TIMEOUT_MS:3000}
       max-input-chars: 500
+      # 本机大模型配置（权限控制页写入）：每个用户一个 JSON，API Key 加密，不进数据库
+      config-dir: ${GLEAN_LLM_CONFIG_DIR:data/llm}
+      local-config-enabled: ${GLEAN_LLM_LOCAL_CONFIG_ENABLED:true}
+      # 部分供应商不支持 response_format，可设为 false 关闭
+      json-mode: true
+    profile:
+      # 用户信息库：按用户保存在本机，不写数据库
+      dir: ${GLEAN_PROFILE_DIR:data/profile}
+      local-enabled: ${GLEAN_PROFILE_LOCAL_ENABLED:true}
     triage:
       # #33 三档分流阈值（需求表 5 / 概要设计 5.3.3）
       high: 0.85

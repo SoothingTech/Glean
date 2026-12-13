@@ -34,7 +34,13 @@ public final class ExtractionMerger {
         evidence.putAll(rule.evidence());
 
         Map<String, Double> parts = new LinkedHashMap<>(model.confidenceParts());
-        parts.putAll(rule.confidenceParts());
+        // 规则结果优先，但 Draft.degraded 会用 0.0 表示“这个分项没产出”。
+        // 若直接把 0.0 覆盖到模型结果上，模型补出的字段会被拉成 0 分，三档分流永远进不了高置信。
+        rule.confidenceParts().forEach((key, value) -> {
+            if (value != null && value > 0.0) {
+                parts.put(key, value);
+            }
+        });
 
         boolean typeEvidenceMissing = rule.typeEvidenceMissing()
                 && (type == null || !evidence.containsKey("type"));
@@ -57,7 +63,10 @@ public final class ExtractionMerger {
                 : model.timePrecision();
         UUID placeId = rule.placeId() != null ? rule.placeId() : model.placeId();
         String placeName = rule.placeName() != null ? rule.placeName() : model.placeName();
-        PlaceMatch placeMatch = rule.placeMatch() != null ? rule.placeMatch() : model.placeMatch();
+        // 规则未对齐到任何地点时返回 PlaceMatch.none()（非 null），不能因此把模型地点吞掉
+        boolean ruleHasPlace = rule.placeMatch() != null
+                && (rule.placeMatch().aligned() || rule.placeMatch().rawText() != null);
+        PlaceMatch placeMatch = ruleHasPlace ? rule.placeMatch() : model.placeMatch();
 
         return new Draft(type, title, evidence, parts, degradedReason, typeEvidenceMissing,
                 windowStart, windowEnd, deadline, timePrecision, placeId, placeName, placeMatch);

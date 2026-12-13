@@ -29,6 +29,14 @@ spring:
 
 glean:
   task:
+    # 集成测试强制关闭大模型抽取：避免开发机环境变量误开开关后走真实外网
+    extract:
+      enabled: false
+      # 也不读取开发机上的本机配置，防止真实 Key 被测试调用
+      local-config-enabled: false
+    # 测试不读取开发机上的用户信息库
+    profile:
+      local-enabled: false
     # 后台消费者默认关闭：同一 JVM 内多个测试上下文共享 Redis stream，
     # 各上下文的后台消费者会抢消费别的用例准备的消息（ConsumerRetryTest 曾因此偶发失败）。
     # 需要消费链路的用例自行 @TestPropertySource 打开。

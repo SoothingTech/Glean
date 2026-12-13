@@ -3,6 +3,7 @@ package com.soothingtech.glean.ingest.pipeline;
 import com.soothingtech.glean.account.facade.ConsentFacade;
 import com.soothingtech.glean.common.BizException;
 import com.soothingtech.glean.common.ErrorCodes;
+import com.soothingtech.glean.common.llm.LlmAvailability;
 import com.soothingtech.glean.ingest.domain.IngestSourceStateEntity;
 import com.soothingtech.glean.ingest.domain.IngestSourceStateRepository;
 import com.soothingtech.glean.ingest.domain.MessageFragmentEntity;
@@ -50,6 +51,7 @@ public class IngestPipelineService {
     private final RulePrefilter prefilter;
     private final AttachmentService attachmentService;
     private final MessageIngestedOutboxPublisher outboxPublisher;
+    private final LlmAvailability llmAvailability;
     private final MeterRegistry meterRegistry;
 
     public IngestPipelineService(AdapterRegistry adapterRegistry,
@@ -61,6 +63,7 @@ public class IngestPipelineService {
                                  RulePrefilter prefilter,
                                  AttachmentService attachmentService,
                                  MessageIngestedOutboxPublisher outboxPublisher,
+                                 LlmAvailability llmAvailability,
                                  MeterRegistry meterRegistry) {
         this.adapterRegistry = adapterRegistry;
         this.consentFacade = consentFacade;
@@ -71,6 +74,7 @@ public class IngestPipelineService {
         this.prefilter = prefilter;
         this.attachmentService = attachmentService;
         this.outboxPublisher = outboxPublisher;
+        this.llmAvailability = llmAvailability;
         this.meterRegistry = meterRegistry;
     }
 
@@ -203,7 +207,7 @@ public class IngestPipelineService {
 
         adapter.ack(new MessageRef(sourceId, userId, fragment.getExternalMsgId(), safeConversation));
 
-        if (!hit) {
+        if (!hit && !llmAvailability.isActive(userId)) {
             countMetric(sourceId, "prefilter_dropped");
             return new IngestResult(
                     fragment.getId(), false, false, false,
@@ -211,13 +215,15 @@ public class IngestPipelineService {
                     fragment.getAttachmentKey(), List.of(), "D1_PREFILTER_DROPPED");
         }
 
-        // 8. 命中待办特征：通过 Transactional Outbox 投递 MessageIngested
+        // 8. 命中待办特征，或该用户已启用大模型（规则未命中也交给模型判断）：
+        //    通过 Transactional Outbox 投递 MessageIngested
         outboxPublisher.enqueue(fragment);
-        countMetric(sourceId, "accepted");
+        countMetric(sourceId, hit ? "accepted" : "accepted_llm");
         return new IngestResult(
-                fragment.getId(), false, true, true,
+                fragment.getId(), false, hit, true,
                 sourceId, fingerprint, sanitized.truncated(),
-                fragment.getAttachmentKey(), prefilterResult.matchedKeywords(), "ACCEPTED");
+                fragment.getAttachmentKey(), prefilterResult.matchedKeywords(),
+                hit ? "ACCEPTED" : "ACCEPTED_LLM");
     }
 
     private String checkScopeWhitelist(UUID userId, SourceType sourceId, IngestCommand command) {

@@ -24,8 +24,13 @@ public class StubExtractionGateway implements ExtractionGateway {
     }
 
     @Override
-    public Optional<Draft> extract(String text) {
+    public Optional<Draft> extract(ExtractionRequest request) {
         return Optional.empty();
+    }
+
+    @Override
+    public boolean isEnabled(ExtractionRequest request) {
+        return false;
     }
 
     @Override

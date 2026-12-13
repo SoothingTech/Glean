@@ -1,0 +1,25 @@
+### Glean AI 处理预览（采集页「AI处理」按钮）
+### 同步抽取，不落库；响应里的 previewId 会缓存 30 分钟。
+### 提交采集时把 previewId 作为 aiPreviewId 传给 POST /api/v1/ingest/manual，后台会复用结果，不再调用模型。
+@host = http://localhost:8080/api/v1
+@token = 粘贴登录返回的 accessToken
+
+POST {{host}}/ai/preview
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "text": "明晚 20:00 前把实验报告交到学习通",
+  "capturedAt": "2026-12-12T10:00:00+08:00"
+}
+
+### 提交采集：把上一步 data.previewId 填入 aiPreviewId，后台复用预览结果
+POST {{host}}/ingest/manual
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "text": "明晚 20:00 前把实验报告交到学习通",
+  "channel": "TEXT",
+  "aiPreviewId": "上一步返回的 previewId"
+}
