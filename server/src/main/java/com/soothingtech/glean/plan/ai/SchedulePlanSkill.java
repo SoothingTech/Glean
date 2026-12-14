@@ -79,7 +79,9 @@ public class SchedulePlanSkill {
         }
 
         String userPrompt = buildUserPrompt(input);
-        AiJsonFacade.AiJsonResult result = aiJsonFacade.chatJson(input.userId(), systemPrompt, userPrompt);
+        // 排程提示词与输出 JSON 都远大于抽取，使用 plan.ai.timeout-ms 的总预算，不与抽取共用 20s
+        AiJsonFacade.AiJsonResult result = aiJsonFacade.chatJson(
+                input.userId(), systemPrompt, userPrompt, properties.getAi().getTimeoutMs());
         String version = promptVersion(result.model());
         if (!result.ok() || result.json() == null) {
             return SchedulePlanOutcome.failure(
