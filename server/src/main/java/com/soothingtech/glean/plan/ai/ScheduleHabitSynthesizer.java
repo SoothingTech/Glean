@@ -180,7 +180,8 @@ public class ScheduleHabitSynthesizer {
 
         // 2. 事务外调用大模型提炼 5~8 条简洁中文习惯
         String userPrompt = buildUserPrompt(ctx);
-        AiJsonFacade.AiJsonResult aiResult = aiJsonFacade.chatJson(userId, systemPrompt, userPrompt);
+        AiJsonFacade.AiJsonResult aiResult = aiJsonFacade.chatJson(
+                userId, systemPrompt, userPrompt, properties.getAi().getTimeoutMs());
         if (!aiResult.ok() || aiResult.json() == null) {
             if (manual) {
                 throw new BizException(ErrorCodes.PLAN_AI_FAILED, 502,

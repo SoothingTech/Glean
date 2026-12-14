@@ -55,6 +55,15 @@ public class PlanProperties {
         /** 是否允许后台自动触发语义层习惯提炼（测试可关闭） */
         private boolean habitAutoEnabled = true;
 
+        /**
+         * AI 排程/习惯提炼单次调用的总时长预算（毫秒，含内部截断重试）。
+         *
+         * <p>与抽取/收件箱优化的 {@code glean.task.extract.timeout-ms}（默认 20s）分开：
+         * 排程提示词和输出 JSON 都更大，20s 会稳定超时，因此这里给足预算。
+         * 前端 AI 模式超时必须大于该值（见 {@code web/src/api/plans.ts}）。
+         */
+        private long timeoutMs = 90000;
+
         public String getPromptVersion() {
             return promptVersion;
         }
@@ -111,6 +120,16 @@ public class PlanProperties {
 
         public void setHabitAutoEnabled(boolean habitAutoEnabled) {
             this.habitAutoEnabled = habitAutoEnabled;
+        }
+
+        public long getTimeoutMs() {
+            return timeoutMs;
+        }
+
+        public void setTimeoutMs(long timeoutMs) {
+            if (timeoutMs >= 1000) {
+                this.timeoutMs = timeoutMs;
+            }
         }
     }
 

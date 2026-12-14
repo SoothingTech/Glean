@@ -32,8 +32,15 @@ public class AiJsonFacadeImpl implements AiJsonFacade {
 
     @Override
     public AiJsonResult chatJson(UUID userId, String systemPrompt, String userPrompt) {
-        LlmConfig config = configStore.resolve(userId);
-        OpenAiJsonClient.CompletionResult result = jsonClient.chatJson(config, systemPrompt, userPrompt);
+        return toResult(jsonClient.chatJson(configStore.resolve(userId), systemPrompt, userPrompt));
+    }
+
+    @Override
+    public AiJsonResult chatJson(UUID userId, String systemPrompt, String userPrompt, long totalTimeoutMs) {
+        return toResult(jsonClient.chatJson(configStore.resolve(userId), systemPrompt, userPrompt, totalTimeoutMs));
+    }
+
+    private static AiJsonResult toResult(OpenAiJsonClient.CompletionResult result) {
         return new AiJsonResult(
                 result.ok(),
                 result.json(),

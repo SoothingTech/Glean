@@ -168,6 +168,9 @@ glean:
       habit-trigger-threshold: 8
       habit-cooldown-minutes: 10
       habit-auto-enabled: true
+      # AI 排程/习惯提炼单次调用总预算（毫秒，含内部截断重试），与抽取的 20s 分开
+      # 前端 AI 模式请求超时必须大于该值（web/src/api/plans.ts）
+      timeout-ms: ${GLEAN_PLAN_AI_TIMEOUT_MS:90000}
   remind:
     suppress:
       # #48 抑制规则（概要设计 5.3.5）：阈值全部走配置，不写死

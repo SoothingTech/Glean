@@ -134,7 +134,8 @@ export function previewArrangePlan(
       mentionedTaskIds: payload.mentionedTaskIds ?? [],
       unlockedFixedTaskIds: payload.unlockedFixedTaskIds ?? [],
     },
-    timeout: payload.mode === 'AI' ? 65000 : 15000,
+    // AI 模式后端总预算默认 90s（glean.plan.ai.timeout-ms），客户端需留出余量
+    timeout: payload.mode === 'AI' ? 100000 : 15000,
     signal,
   })
 }
@@ -154,7 +155,7 @@ export function refineArrangePlan(
       activeTempConstraints: payload.activeTempConstraints,
       mentionedTaskIds: payload.mentionedTaskIds ?? [],
     },
-    timeout: 65000,
+    timeout: 100000,
     signal,
   })
 }
@@ -198,7 +199,7 @@ export function refreshScheduleHabits(): Promise<ScheduleHabitRefreshResult> {
   return api<ScheduleHabitRefreshResult>({
     url: '/plans/habits/refresh',
     method: 'post',
-    timeout: 65000,
+    timeout: 100000,
   })
 }
 

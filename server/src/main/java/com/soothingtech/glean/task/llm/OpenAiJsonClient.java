@@ -17,6 +17,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -56,7 +57,30 @@ public class OpenAiJsonClient {
                 .build();
     }
 
+    /** 使用抽取模块配置的单次超时（每次 HTTP 请求独立计时，不限制内部重试总时长） */
     public CompletionResult chatJson(LlmConfig config, String systemPrompt, String userPrompt) {
+        long perRequestTimeoutMs = Math.max(1000, properties.getTimeoutMs());
+        return chatJson(config, systemPrompt, userPrompt, perRequestTimeoutMs, Long.MAX_VALUE);
+    }
+
+    /**
+     * 使用显式总时长预算的结构化调用（AI 排程等长输出场景）。
+     *
+     * <p>{@code totalTimeoutMs} 是本次调用（含 JSON 模式回退、截断扩写等内部重试）的<b>总预算</b>：
+     * 单次 HTTP 请求最多用满预算，重试只能用剩余时间，预算耗尽即返回 {@code TIMEOUT}。
+     * 这样前端只需按「总预算 + 少量余量」设置超时，不会被内部重试放大成数倍等待。
+     */
+    public CompletionResult chatJson(LlmConfig config, String systemPrompt, String userPrompt, long totalTimeoutMs) {
+        long budgetMs = Math.max(1000, totalTimeoutMs);
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        return chatJson(config, systemPrompt, userPrompt, budgetMs, deadlineNanos);
+    }
+
+    private CompletionResult chatJson(LlmConfig config,
+                                      String systemPrompt,
+                                      String userPrompt,
+                                      long perRequestTimeoutMs,
+                                      long deadlineNanos) {
         if (config == null || !config.isReadyForOptimize()) {
             return CompletionResult.failure("NOT_CONFIGURED", "尚未启用大模型或未配置有效 API Key", 0,
                     config == null ? null : config.model());
@@ -66,14 +90,16 @@ public class OpenAiJsonClient {
             boolean jsonMode = config.jsonMode();
             int maxTokens = Math.max(MIN_OUTPUT_TOKENS, config.maxOutputTokens());
             HttpResponse<String> response = send(
-                    buildRequestBody(config, systemPrompt, userPrompt, jsonMode, maxTokens), config);
+                    buildRequestBody(config, systemPrompt, userPrompt, jsonMode, maxTokens),
+                    config, perRequestTimeoutMs, deadlineNanos);
 
             // 部分供应商不支持 response_format：400/422 时关闭 JSON 模式重试一次
             if (!isSuccess(response) && jsonMode
                     && (response.statusCode() == 400 || response.statusCode() == 422)) {
                 log.debug("供应商不支持 response_format，关闭 JSON 模式重试 model={}", config.model());
                 jsonMode = false;
-                response = send(buildRequestBody(config, systemPrompt, userPrompt, false, maxTokens), config);
+                response = send(buildRequestBody(config, systemPrompt, userPrompt, false, maxTokens),
+                        config, perRequestTimeoutMs, deadlineNanos);
             }
 
             if (!isSuccess(response)) {
@@ -85,7 +111,8 @@ public class OpenAiJsonClient {
             if (envelope == null && jsonMode) {
                 log.debug("JSON 模式响应体异常，关闭 JSON 模式重试 model={}", config.model());
                 jsonMode = false;
-                response = send(buildRequestBody(config, systemPrompt, userPrompt, false, maxTokens), config);
+                response = send(buildRequestBody(config, systemPrompt, userPrompt, false, maxTokens),
+                        config, perRequestTimeoutMs, deadlineNanos);
                 if (!isSuccess(response)) {
                     return CompletionResult.failure("HTTP_" + response.statusCode(),
                             httpErrorMessage(response.statusCode()), elapsedMs(startedAt), config.model());
@@ -101,7 +128,8 @@ public class OpenAiJsonClient {
                 int retryTokens = Math.min(MAX_OUTPUT_TOKENS, Math.max(MIN_OUTPUT_TOKENS * 2, maxTokens * 2));
                 log.debug("模型输出被截断，扩大 max_tokens 重试 model={} from={} to={}",
                         config.model(), maxTokens, retryTokens);
-                response = send(buildRequestBody(config, systemPrompt, userPrompt, jsonMode, retryTokens), config);
+                response = send(buildRequestBody(config, systemPrompt, userPrompt, jsonMode, retryTokens),
+                        config, perRequestTimeoutMs, deadlineNanos);
                 if (!isSuccess(response)) {
                     return CompletionResult.failure("HTTP_" + response.statusCode(),
                             httpErrorMessage(response.statusCode()), elapsedMs(startedAt), config.model());
@@ -133,7 +161,7 @@ public class OpenAiJsonClient {
 
             return CompletionResult.success(parsed, elapsedMs(startedAt), config.model());
         } catch (HttpTimeoutException e) {
-            log.warn("大模型优化请求超时 model={} timeoutMs={}", config.model(), properties.getTimeoutMs());
+            log.warn("大模型调用超时 model={} timeoutMs={}", config.model(), perRequestTimeoutMs);
             return CompletionResult.failure("TIMEOUT", "模型调用超时，已保留规则结果",
                     elapsedMs(startedAt), config.model());
         } catch (InterruptedException e) {
@@ -244,11 +272,22 @@ public class OpenAiJsonClient {
         }
     }
 
-    private HttpResponse<String> send(String body, LlmConfig config)
+    private HttpResponse<String> send(String body,
+                                      LlmConfig config,
+                                      long perRequestTimeoutMs,
+                                      long deadlineNanos)
             throws IOException, InterruptedException {
+        long timeoutMs = Math.max(1000, perRequestTimeoutMs);
+        if (deadlineNanos != Long.MAX_VALUE) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) {
+                throw new HttpTimeoutException("AI 调用总时长预算已用尽");
+            }
+            timeoutMs = Math.min(timeoutMs, remainingMs);
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(endpoint(config)))
-                .timeout(Duration.ofMillis(Math.max(1000, properties.getTimeoutMs())))
+                .timeout(Duration.ofMillis(timeoutMs))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json");
         if (config.apiKey() != null && !config.apiKey().isBlank()) {
